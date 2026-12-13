@@ -12,6 +12,10 @@ flowchart LR
   mlf --> mdb[(Postgres<br/>db mlflow)]
   mlf --> art[(artifacts volume)]
   dev[Developer PC<br/>local training] -- "promoted models" --> cad
+  sch[scheduler] -- "last window" --> db
+  sch -- "POST /forecast" --> fc[forecaster-&lt;id&gt;<br/>project image]
+  fc -- "models:/…@champion" --> mlf
+  sch -- "forecasts" --> db
   bk[backup] -.-> db & mdb & art
 ```
 
@@ -25,11 +29,13 @@ flowchart LR
 | `ingestion` | platform image | Subscribes to `+/+/measurements`, validates each message against its project's manifest, writes `<project>.measurements` |
 | `mosquitto` | `eclipse-mosquitto:2.0.23` | MQTT broker: MQTTS on 8883 (public), 1883 internal only, no anonymous access |
 | `mlflow` | `mlflow/Dockerfile` (MLflow 3.18 + psycopg) | Tracking server and model registry; artifacts in the `mlflow_artifacts` volume, served through the server |
+| `scheduler` | platform image | Every `interval_minutes` per project: reads the last window per station, calls the project's forecaster, writes `<project>.forecasts` |
+| `forecaster-<id>` | the project's image, or the generic forecaster image | Serves the station models at the alias `champion` over HTTP (internal only); generated from the manifests into `compose.projects.yaml` |
 | `grafana` | `grafana/grafana:12.4.0` | Dashboards, one folder per project from `projects/<id>/*.json` |
 | `backup` | same image as `db` | Daily `pg_dumpall` and artifact archive to `BACKUP_DIR` |
 
-The platform image (`Dockerfile`, `ghcr.io/multirh/mrh-services`) holds the Python package in `src/mrh_services`.
-Coming next: the forecaster of each project (in the project's own image) and the forecast API.
+Both platform images come from `Dockerfile`: `ghcr.io/multirh/mrh-services` (target `platform`) and
+`ghcr.io/multirh/mrh-services-forecaster` (target `forecaster`, with MLflow). Coming next: the forecast API.
 
 ## Projects
 
@@ -56,6 +62,31 @@ so a redelivered message is stored once.
    measurement. Unknown payload keys are ignored.
 3. While the database is unreachable, ingestion retries the current message with backoff (up to 30 s) instead of
    dropping it.
+
+## Forecasting
+
+```mermaid
+sequenceDiagram
+  participant S as scheduler
+  participant DB as TimescaleDB
+  participant F as forecaster-<id>
+  participant M as MLflow
+  S->>DB: last window per station (averaged per step)
+  S->>F: POST /forecast {station, target, horizon, times, inputs}
+  F->>M: version of <model>@champion (at most every 60 s)
+  M-->>F: version (load it if it changed)
+  F-->>S: {model, version, values}
+  S->>DB: INSERT <id>.forecasts
+```
+
+- The forecaster runs in **the project's image**, which holds the code and dependencies but never the model. A
+  project with extra packages builds it `FROM ghcr.io/multirh/mrh-services-forecaster` and adds them; a project
+  without extra packages uses the generic image. This keeps one project's ML libraries out of the platform.
+- The model receives a pandas DataFrame (one row per step, oldest first, one column per input) and returns
+  `horizon` numbers. Everything else a model needs (scaler, features, sequence lengths) is bundled in its pyfunc.
+- Stations without a full window, or with gaps, are skipped; a failing station or target does not stop the others.
+- `<id>.forecasts(issued_at, station, target, horizon_ts, value, model_name, model_version)`: every forecast says
+  which model version made it.
 
 ## Models
 

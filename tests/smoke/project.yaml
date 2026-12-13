@@ -1,0 +1,16 @@
+# CI-only project: the smoke job copies it to projects/smoke/ and regenerates compose.projects.yaml, so the
+# whole forecasting chain (scheduler -> generic forecaster -> MLflow alias -> smoke.forecasts) is tested.
+id: smoke
+title: Smoke test (CI only)
+measurements:
+  CO2: co2
+  TEM: tem
+forecaster:                  # generic forecaster image (no image/tag)
+  model: "smoke-{target}-{station}"
+  targets: [co2]
+  inputs: [co2, tem]
+  frequency_minutes: 1
+  window: 3
+  horizon: 4
+  interval_minutes: 60       # the smoke test triggers a run with `mrh-services forecast-once smoke`
+  memory_mb: 512

@@ -1,0 +1,3 @@
+# Generated from projects/*/project.yaml by `mrh-services render-compose projects`: do not edit.
+# One forecaster per project (its own image, or the generic one); compose.yaml adds it via COMPOSE_FILE.
+services: {}

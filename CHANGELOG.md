@@ -5,6 +5,21 @@ one section per pull request, newest first.
 
 ## [Unreleased]
 
+### Forecasting: scheduler, generic forecaster and per-project services (PR #3, not merged yet)
+
+#### Added
+- Manifest section `forecaster` (image and tag, model name template, alias, targets, inputs, frequency, window,
+  horizon, interval, memory) and the table `<project>.forecasts` with the role `forecaster`.
+- Generic forecaster image (`Dockerfile` target `forecaster`): serves any MLflow pyfunc per station at the alias
+  `champion`, follows promotions without a redeploy; project images build `FROM` it.
+- Scheduler service: every `interval_minutes`, reads the last window per station, calls the project's forecaster
+  and writes the forecasts; `mrh-services forecast-once <project>` for one round now.
+- `compose.projects.yaml` generated from the manifests (`mrh-services render-compose`), checked in pre-commit.
+- Smoke test of the whole forecasting chain in CI (CI-only project `tests/smoke/project.yaml`); forecast panel on
+  the `aq` dashboard.
+
+**LLM usage:** none (no application LLM calls). Coding-assistant tokens (Claude Code) are not included.
+
 ### Platform stack with multi-project ingestion (PR #2, not merged yet)
 
 #### Added

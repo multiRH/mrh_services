@@ -43,13 +43,19 @@ repos:
         name: docker compose config (both files)
         entry: bash scripts/check-compose.sh
         language: system
-        files: ^(compose.*\.yaml|scripts/check-compose\.sh)$
+        files: ^(compose.*\.yaml|projects/|scripts/check-compose\.sh)
         pass_filenames: false
       - id: projects
         name: project manifests are valid
         entry: uv run --frozen mrh-services check projects
         language: system
         files: ^(projects/|src/mrh_services/projects/)
+        pass_filenames: false
+      - id: compose-projects
+        name: compose.projects.yaml matches the manifests
+        entry: uv run --frozen mrh-services render-compose projects --check compose.projects.yaml
+        language: system
+        files: ^(projects/|compose\.projects\.yaml$|src/mrh_services/(forecasting|projects)/)
         pass_filenames: false
       - id: pytest
         name: pytest

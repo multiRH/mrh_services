@@ -2,6 +2,7 @@
 # Create .env with random secrets and secrets/mlflow-users. Run once per VM; never commit either.
 #   scripts/init-env.sh 203-0-113-5.sslip.io ops@example.org   # cloud VM, public IP 203.0.113.5
 #   scripts/init-env.sh localhost                              # local VM (adds compose.local.yaml)
+# COMPOSE_FILE always includes compose.projects.yaml (the generated per-project forecasters).
 set -euo pipefail
 export MSYS_NO_PATHCONV=1   # Git Bash on Windows: keep container paths as they are
 cd "$(dirname "$0")/.."
@@ -20,8 +21,10 @@ chmod 644 secrets/mlflow-users   # read by caddy inside its container; the hashe
 
 {
     if [[ $domain == localhost ]]; then
-        echo "COMPOSE_FILE=compose.yaml:compose.local.yaml"
+        echo "COMPOSE_FILE=compose.yaml:compose.projects.yaml:compose.local.yaml"
         echo "CERT_ISSUER=local"
+    else
+        echo "COMPOSE_FILE=compose.yaml:compose.projects.yaml"
     fi
     echo "DOMAIN=$domain"
     echo "ACME_EMAIL=$email"
@@ -30,6 +33,7 @@ chmod 644 secrets/mlflow-users   # read by caddy inside its container; the hashe
     echo "MLFLOW_DB_PASSWORD=$(secret)"
     echo "INGEST_DB_PASSWORD=$(secret)"
     echo "GRAFANA_DB_PASSWORD=$(secret)"
+    echo "FORECASTER_DB_PASSWORD=$(secret)"
     echo "MQTT_INGEST_PASSWORD=$(secret)"
     echo "MLFLOW_USER=mlflow"
     echo "MLFLOW_PASSWORD=$mlflow_password"

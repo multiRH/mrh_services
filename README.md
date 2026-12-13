@@ -8,6 +8,7 @@ The shared platform of the multiRH projects, on **one Linux VM** (local, or a cl
 - **MQTTS** broker (Mosquitto, one login per station) and a **multi-project ingestion** service
 - **TimescaleDB**, one schema per project
 - **MLflow** tracking server and model registry for the models that are served
+- **Forecasting**: a scheduler and one forecaster per project (the project's image) serving the `champion` models
 - **Grafana** dashboards, one folder per project
 - **Caddy** reverse proxy with automatic HTTPS, daily **backups**
 
@@ -44,7 +45,8 @@ operations, deployment set-up).
 
 ```text
 compose.yaml, compose.local.yaml   the stack; local override with Caddy's local CA
-Dockerfile, src/mrh_services/      platform image: manifests, migrations, ingestion (Python)
+compose.projects.yaml              generated: one forecaster per project (mrh-services render-compose)
+Dockerfile, src/mrh_services/      platform and forecaster images: manifests, migrations, ingestion, forecasting
 projects/<id>/                     one folder per project: project.yaml + Grafana dashboards
 caddy/ mlflow/ db/init/ mosquitto/ grafana/   service configuration
 scripts/                           init-env, bootstrap-vm, add-station, add-mlflow-user, smoke-test, backup

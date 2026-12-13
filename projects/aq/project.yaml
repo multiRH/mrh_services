@@ -14,3 +14,18 @@ measurements:                # payload key: column in aq.measurements (double pr
 
 compress_after_days: 30      # TimescaleDB compression of older chunks
 # retention_days: 730        # optional: drop raw data older than this
+
+# Forecasts (enable once aq_forecasting publishes its forecaster image, built FROM
+# ghcr.io/multirh/mrh-services-forecaster with the aq_forecasting package added):
+# forecaster:
+#   image: ghcr.io/multirh/aq-forecasting-forecaster
+#   tag: "<git sha>"            # bumped by a reviewed PR
+#   model: "aq-{target}-{station}"
+#   alias: champion
+#   targets: [co2]
+#   inputs: [tem, hum, voc, co2]
+#   frequency_minutes: 5
+#   window: 36
+#   horizon: 12
+#   interval_minutes: 15
+#   memory_mb: 1024

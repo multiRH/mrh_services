@@ -235,6 +235,51 @@
           "rawSql": "SELECT station, max(time) AS last_seen, max(time) < now() - INTERVAL '30 minutes' AS stale\nFROM aq.measurements\nGROUP BY station ORDER BY station"
         }
       ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "CO2: latest forecast vs measured",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "platform-timescaledb"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 16
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ppm"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "platform-timescaledb"
+          },
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT time_bucket($__interval, time) AS time, station || ' measured' AS metric, avg(co2) AS value\nFROM aq.measurements\nWHERE $__timeFilter(time) AND station IN ($station)\nGROUP BY 1, 2 ORDER BY 1"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "platform-timescaledb"
+          },
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT f.horizon_ts AS time, f.station || ' forecast' AS metric, f.value AS value\nFROM aq.forecasts f\nJOIN (SELECT station, max(issued_at) AS issued_at FROM aq.forecasts WHERE target = 'co2' GROUP BY station) l\n  USING (station, issued_at)\nWHERE f.target = 'co2' AND f.station IN ($station)\nORDER BY 1"
+        }
+      ]
     }
   ]
 }

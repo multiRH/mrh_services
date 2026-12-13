@@ -4,7 +4,8 @@ Changes are additive and idempotent, so `migrate` runs at every start of the sta
 
 - `CREATE SCHEMA` / `CREATE TABLE ... IF NOT EXISTS`, new measurement columns with `ADD COLUMN IF NOT EXISTS`;
 - the hypertable, its compression and the optional retention policy;
-- grants: `ingest` inserts, `grafana_ro` reads.
+- `<id>.forecasts`, written by the platform scheduler (one row per station, target, issue time and step);
+- grants: `ingest` inserts measurements, `forecaster` reads measurements and writes forecasts, `grafana_ro` reads.
 
 Columns are never dropped or renamed here: a removed measurement stays in the table. Changing the compression
 interval of an existing project needs a manual `remove_compression_policy` first.
@@ -20,6 +21,7 @@ from mrh_services.projects.manifest import Project
 log = logging.getLogger(__name__)
 
 INGEST_ROLE = "ingest"
+FORECASTER_ROLE = "forecaster"
 DASHBOARD_ROLE = "grafana_ro"
 
 
@@ -61,11 +63,21 @@ def schema_statements(project: Project) -> list[sql.Composable]:
                 regclass, sql.Literal(f"{project.retention_days} days")
             )
         )
+    forecasts = sql.SQL("{}.forecasts").format(schema)
     statements += [
-        sql.SQL("GRANT USAGE ON SCHEMA {} TO {}, {}").format(
-            schema, sql.Identifier(INGEST_ROLE), sql.Identifier(DASHBOARD_ROLE)
+        sql.SQL(
+            "CREATE TABLE IF NOT EXISTS {} ("
+            "issued_at timestamptz NOT NULL, station text NOT NULL, target text NOT NULL, "
+            "horizon_ts timestamptz NOT NULL, value double precision NOT NULL, "
+            "model_name text NOT NULL, model_version text NOT NULL, "
+            "PRIMARY KEY (station, target, issued_at, horizon_ts))"
+        ).format(forecasts),
+        sql.SQL("GRANT USAGE ON SCHEMA {} TO {}, {}, {}").format(
+            schema, sql.Identifier(INGEST_ROLE), sql.Identifier(FORECASTER_ROLE), sql.Identifier(DASHBOARD_ROLE)
         ),
         sql.SQL("GRANT SELECT, INSERT ON {} TO {}").format(table, sql.Identifier(INGEST_ROLE)),
+        sql.SQL("GRANT SELECT ON {} TO {}").format(table, sql.Identifier(FORECASTER_ROLE)),
+        sql.SQL("GRANT SELECT, INSERT ON {} TO {}").format(forecasts, sql.Identifier(FORECASTER_ROLE)),
         sql.SQL("GRANT SELECT ON ALL TABLES IN SCHEMA {} TO {}").format(schema, sql.Identifier(DASHBOARD_ROLE)),
         sql.SQL("ALTER DEFAULT PRIVILEGES IN SCHEMA {} GRANT SELECT ON TABLES TO {}").format(
             schema, sql.Identifier(DASHBOARD_ROLE)

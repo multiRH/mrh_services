@@ -27,6 +27,17 @@ Device settings: host `mqtt.<DOMAIN>`, port 8883, TLS on, user `aq.PGB`, topic `
 Adding or changing a project is a pull request to `projects/` ([Projects](projects.md)). After the deploy,
 `migrate` updates the schema at start; then create the station logins.
 
+## Forecasts
+
+```bash
+docker compose logs -f scheduler                         # each run: forecast / skipped / failed per station
+docker compose exec scheduler mrh-services forecast-once aq   # one round now (e.g. after a promotion)
+docker compose logs -f forecaster-aq                      # model loads ("loading aq-co2-PGB version 7")
+```
+
+A station is skipped while it has fewer than `window` steps or gaps; a missing model (no `champion` yet) shows as
+a 404 from the forecaster in the scheduler log.
+
 ## MLflow logins
 
 ```bash
