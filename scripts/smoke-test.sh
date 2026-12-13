@@ -139,10 +139,8 @@ if [[ -f projects/smoke/project.yaml ]]; then
         || fail "smoke measurements not stored"
 
     # A model per station at @champion: returns last CO2 + 1, + 2, ... (model from code: no pickling).
-    docker run --rm "${ca_mount[@]}" --add-host "mlflow.$DOMAIN:host-gateway" \
-        -e MLFLOW_TRACKING_URI="https://mlflow.$DOMAIN" \
-        -e MLFLOW_TRACKING_USERNAME="$MLFLOW_USER" -e MLFLOW_TRACKING_PASSWORD="$MLFLOW_PASSWORD" \
-        -e MODEL="smoke-co2-$station" mrh/mlflow:3.18.0 sh -c 'cat > /tmp/model.py <<PY
+    model_dir=$(mktemp -d)
+    cat > "$model_dir/model.py" <<'PY'
 import mlflow
 from mlflow.models import set_model
 
@@ -155,7 +153,8 @@ class LastPlusStep(mlflow.pyfunc.PythonModel):
 
 set_model(LastPlusStep())
 PY
-python - <<PY
+    chmod 755 "$model_dir" && chmod 644 "$model_dir/model.py"
+    mlflow_python -v "$model_dir:/models:ro" -e MODEL="smoke-co2-$station" <<'PY'
 import os
 import mlflow
 from mlflow import MlflowClient
@@ -163,26 +162,25 @@ from mlflow import MlflowClient
 name = os.environ["MODEL"]
 mlflow.set_experiment("smoke-test-forecast")
 with mlflow.start_run():
-    info = mlflow.pyfunc.log_model(name="model", python_model="/tmp/model.py", registered_model_name=name)
+    info = mlflow.pyfunc.log_model(name="model", python_model="/models/model.py", registered_model_name=name)
 MlflowClient().set_registered_model_alias(name, "champion", info.registered_model_version)
 print(f"registered {name} v{info.registered_model_version} at champion")
-PY'
+PY
     docker compose exec -T scheduler mrh-services forecast-once smoke || fail "forecast-once smoke failed"
     values=$(psql_platform "SELECT string_agg(value::text, ',' ORDER BY horizon_ts) FROM smoke.forecasts
                             WHERE station = '$station' AND target = 'co2'")
     [[ $values == "421,422,423,424" ]] || fail "unexpected forecasts: '$values' (expected 421,422,423,424)"
     ok "scheduler -> forecaster -> MLflow @champion -> smoke.forecasts"
 
-    docker run --rm "${ca_mount[@]}" --add-host "mlflow.$DOMAIN:host-gateway" \
-        -e MLFLOW_TRACKING_URI="https://mlflow.$DOMAIN" \
-        -e MLFLOW_TRACKING_USERNAME="$MLFLOW_USER" -e MLFLOW_TRACKING_PASSWORD="$MLFLOW_PASSWORD" \
-        -e MODEL="smoke-co2-$station" mrh/mlflow:3.18.0 python -c "
+    mlflow_python -e MODEL="smoke-co2-$station" >/dev/null <<'PY'
 import os
 from mlflow import MlflowClient
+
 client = MlflowClient()
-client.delete_registered_model(os.environ['MODEL'])
-client.delete_experiment(client.get_experiment_by_name('smoke-test-forecast').experiment_id)
-" >/dev/null
+client.delete_registered_model(os.environ["MODEL"])
+client.delete_experiment(client.get_experiment_by_name("smoke-test-forecast").experiment_id)
+PY
+    rm -rf "$model_dir"
 fi
 
 echo "smoke test passed"
