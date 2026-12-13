@@ -61,6 +61,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      # The runner image (ubuntu-26.04) may already listen on 80/443; the stack publishes 80, 443 and 8883.
+      - name: Free the published ports (ephemeral runner only)
+        run: |
+          sudo ss -ltnp | grep -E ':(80|443|8883)\s' || echo "ports 80, 443 and 8883 are free"
+          for port in 80 443 8883; do sudo fuser -k -n tcp "$port" || true; done
       - name: Start the stack (local CA)
         run: |
           scripts/init-env.sh localhost
