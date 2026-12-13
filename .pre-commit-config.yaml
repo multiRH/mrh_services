@@ -1,0 +1,48 @@
+# Same hooks locally (uv run pre-commit install) and in CI (.github/workflows/ci.yml):
+# the lint job runs everything except pytest and docs, which have their own jobs.
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: mixed-line-ending
+        args: [--fix=lf]
+      - id: check-yaml
+        args: [--unsafe]   # mkdocs.yml uses a !!python/name tag
+      - id: check-json
+      - id: check-toml
+      - id: check-merge-conflict
+      - id: check-added-large-files
+      - id: detect-private-key
+
+  - repo: local
+    hooks:
+      - id: uv-lock
+        name: uv.lock is up to date
+        entry: uv lock --check
+        language: system
+        files: ^(pyproject\.toml|uv\.lock)$
+        pass_filenames: false
+      - id: ruff
+        name: ruff check
+        entry: uv run --frozen ruff check --fix
+        language: system
+        types: [python]
+      - id: yamllint
+        name: yamllint
+        entry: uv run --frozen yamllint --strict
+        language: system
+        types: [yaml]
+      - id: pytest
+        name: pytest
+        entry: uv run --frozen python -m pytest -q --no-cov
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: docs
+        name: docs build (GitHub Pages)
+        entry: uv run --frozen mkdocs build --strict --quiet --site-dir site
+        language: system
+        files: ^(docs/|src/|mkdocs\.yml$|[^/]+\.md$)
+        pass_filenames: false
