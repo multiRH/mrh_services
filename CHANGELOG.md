@@ -25,9 +25,13 @@ one section per pull request, newest first.
   use and delayed forecasts; measurement panels show valid readings only.
 - README badges.
 
+#### Fixed
+- Smoke test: the MLflow check ran an empty script (`docker run` without `-i`) and always passed; it now runs,
+  with a readable CA file and a check model that handles list input.
+
 **LLM usage:** none (no application LLM calls). Coding-assistant tokens (Claude Code) are not included.
 
-### Platform stack with multi-project ingestion (PR #2, not merged yet)
+### Platform stack with multi-project ingestion ([PR #2](https://github.com/multiRH/mrh_services/pull/2), merged 2026-12-13)
 
 #### Added
 - Docker Compose stack for one VM (local or cloud): Caddy (HTTPS, hosts `dashboard.`, `mlflow.`, `mqtt.`),
