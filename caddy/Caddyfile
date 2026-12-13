@@ -1,0 +1,41 @@
+# Reverse proxy and automatic HTTPS for every public web endpoint.
+# {$VAR} values come from the environment (compose.yaml, .env).
+{
+	{$CADDY_EMAIL}
+	{$CADDY_GLOBAL}
+}
+
+(common) {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		-Server
+	}
+	log {
+		output stdout
+		format console
+	}
+}
+
+# MLflow tracking server and model registry. One login per developer in secrets/mlflow-users
+# (scripts/add-mlflow-user.sh). Clients set MLFLOW_TRACKING_URI=https://mlflow.<DOMAIN> and
+# MLFLOW_TRACKING_USERNAME / MLFLOW_TRACKING_PASSWORD. Platform services use http://mlflow:5000 internally.
+mlflow.{$DOMAIN} {
+	import common
+	basic_auth {
+		import /etc/caddy/mlflow-users
+	}
+	reverse_proxy mlflow:5000
+}
+
+# Dashboard (Grafana has its own login).
+dashboard.{$DOMAIN} {
+	import common
+	reverse_proxy grafana:3000
+}
+
+# Only here so that Caddy obtains and renews the certificate mosquitto uses for MQTTS.
+mqtt.{$DOMAIN} {
+	respond "MQTT over TLS: port 8883" 200
+}

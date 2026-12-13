@@ -12,3 +12,9 @@ wheels/
 
 site/
 .coverage
+
+# Stack: secrets, backups, local CA
+.env
+secrets/
+backups/
+local-ca.crt
