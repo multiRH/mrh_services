@@ -11,16 +11,24 @@ VPS** (4 vCPU, 6 GB RAM, 400 GB on a single SSD, KVM, Ubuntu 24.04).
 
 **Phase 1 roadmap**, one PR each:
 
-1. **Done:** the stack (Caddy, Mosquitto, TimescaleDB, MLflow, Grafana, backups), the `migrate` and `ingestion`
-   services driven by the manifests, the scripts, the smoke test and the docs.
-2. **Next:** per-project forecasters, generated from `project.yaml`, plus the generic forecast API.
-3. **After that:** image builds, `deploy.sh` and the Tailscale deploy workflow.
+1. **Done (PR #2):** the stack (Caddy, Mosquitto, TimescaleDB, MLflow, Grafana, backups), the `migrate` and
+   `ingestion` services driven by the manifests, the scripts, the smoke test and the docs.
+2. **3a, this branch:** forecasting. The scheduler, the generic forecaster image and the `forecaster-<id>`
+   services generated from `project.yaml`.
+3. **3b:** the forecast API (`/v1/{project}/…`, API keys, rate limits).
+4. **After that:** image builds, `deploy.sh` and the Tailscale deploy workflow.
 
 ## Architecture (read several files to see it)
 
-- **Python package (`src/mrh_services`).** The platform image (`Dockerfile`, `ghcr.io/multirh/mrh-services`) runs
-  `mrh-services check | migrate | ingest` (`cli.py`):
-  - `projects/manifest.py` holds the `Project` pydantic model. The project id becomes the schema name, the MQTT
+- **Python package (`src/mrh_services`).** `Dockerfile` builds two images:
+  - target `platform` (`ghcr.io/multirh/mrh-services`) runs `check | render-compose | migrate | ingest | schedule |
+    forecast-once` (`cli.py`);
+  - target `forecaster` (`ghcr.io/multirh/mrh-services-forecaster`) installs the `forecaster` extra (MLflow skinny,
+    pandas). It keeps `uv` so project images can add packages.
+
+  The modules:
+  - `projects/manifest.py` holds the `Project` pydantic model; a measurement is `KEY: column` or
+    `KEY: {column, unit, min, max}` (`Quantity`). The project id becomes the schema name, the MQTT
     topic prefix and the Grafana folder, which is why it is restricted to `^[a-z][a-z0-9_]{1,30}$` and reserved
     names are refused.
   - `db/schema.py` contains `migrate`, which runs at **every start** and is additive and idempotent: it creates the
@@ -31,8 +39,19 @@ VPS** (4 vCPU, 6 GB RAM, 400 GB on a single SSD, KVM, Ubuntu 24.04).
     `ON CONFLICT (station, time) DO NOTHING`. `service.py` keeps a QoS 1 persistent session and, while the
     database is down, retries the current message forever with backoff. Only the paho loop (`run`) needs a real
     broker.
+  - `forecasting/`:
+    - `contract.py` is the HTTP contract between the scheduler and the forecasters (`POST /forecast`,
+      `GET /health`, `GET /model-info`, port 8000).
+    - `server.py` is the generic forecaster. It uses only the standard-library HTTP server, re-resolves the alias
+      at most every 60 s, and loads models **by version** when the alias moves.
+    - `scheduler.py` runs every `interval_minutes`. It reads the window per station (`time_bucket` averages),
+      calls the forecaster and inserts into `<id>.forecasts`. Each station or target fails on its own.
+    - `compose.py` renders **`compose.projects.yaml`, a committed file**. A pre-commit hook and a test check that
+      it matches the manifests, so regenerate it with `uv run mrh-services render-compose projects >
+      compose.projects.yaml`. `COMPOSE_FILE` in `.env` always includes it.
 - **Database.** `db/init/01-init.sh` runs only on an empty volume. It creates the roles (`platform_admin` owns
-  the project schemas, `ingest` inserts, `grafana_ro` reads, `mlflow`) and the databases (`platform` with
+  the project schemas, `ingest` inserts measurements, `forecaster` reads measurements and writes forecasts,
+  `grafana_ro` reads, `mlflow`). New roles in this file reach only fresh volumes; no production volume exists yet and the databases (`platform` with
   TimescaleDB, `mlflow`). The project schemas come from `migrate`, not from init scripts. Mounting `db/init`
   replaces the image's own init scripts, including timescaledb-tune, so Postgres is tuned with `-c` flags in
   `compose.yaml`.
@@ -65,13 +84,23 @@ VPS** (4 vCPU, 6 GB RAM, 400 GB on a single SSD, KVM, Ubuntu 24.04).
   with the aliases `challenger` (new candidate) and `champion` (served). Promotion is a recorded alias move by the
   project's promotion script, with metrics and who/when in tags. It needs no redeploy. Rollback points `champion`
   at the previous version.
-- **Serving (next PR):**
-  - Each project's **forecaster runs in the project's own image**, which holds the code and dependencies but not
-    the model. That keeps one project's ML dependencies out of the platform.
-  - The forecaster loads `models:/<name>@champion` over `http://mlflow:5000` on the internal network and reloads
-    when the alias moves. It checks the model's pinned package version against the image.
-  - Every 15 minutes it writes forecasts to `<project>.forecasts`. The platform API only reads that table.
+- **Serving (built in 3a):**
+  - Each project's **forecaster runs in the project's own image**, built `FROM` the generic forecaster image with
+    the project's packages added. A project without extra packages uses the generic image (`image` and `tag`
+    omitted in the manifest). The image holds no model.
+  - The forecaster loads `models:/<name>/<version>` for the version `@champion` points to, over
+    `http://mlflow:5000`.
+  - Model I/O follows aq_forecasting's contract (`registry/schemas.py` there): `model_input: records` sends
+    `[{station, measurements: [{timestamp: datetime, TEM: …}]}]` and reads `output_field` (e.g. `co2_ppm`) from
+    the one response; `frame` sends a DataFrame. Names are **payload keys**, not columns.
+  - Window, horizon, step and inputs come from the model's MLflow metadata `forecaster_spec` via
+    `GET /model-info`; the manifest's values are only fallbacks. Windows must be gap-free and end at the last
+    complete step (`time_bucket` origin 2000-01-03).
+  - Readings are stored raw; manifest `min`/`max` apply on read in the view `<id>.valid_measurements` (recreated
+    by `migrate`). The `forecaster` role reads only that view.
+  - The platform scheduler, not the project image, touches the database. The forecast API (3b) only reads it.
   - `project.yaml` pins the image tag; code changes arrive as a reviewed tag bump.
+  - Not built yet: checking the model's pinned package version against the image.
 - **What lives in `aq_forecasting`:** the pyfunc packaging, the lineage tags and the promotion script.
 - **Not on the VPS:** no training (the old `trainer` profile was dropped) and no model files in git.
 
@@ -99,7 +128,10 @@ Most patterns were ported from it. Its `git` commands act on that repo, not this
 - **Required checks:** `lint`, `test (ubuntu-latest)`, `test (windows-latest)` and `docs`
   (`.github/workflows/ci.yml`).
   - Renaming a job or a matrix value blocks merging until the ruleset is updated.
-  - `smoke` (the full stack plus `scripts/smoke-test.sh`) runs on every PR but is not required yet.
+  - `smoke` (the full stack plus `scripts/smoke-test.sh`) runs on every PR but is not required yet. It copies the
+    CI-only `tests/smoke/project.yaml` to `projects/smoke/` and regenerates `compose.projects.yaml`. That tests the
+    forecasting chain end to end with the generic forecaster and a model-from-code; the model is not pickled,
+    because MLflow's image runs Python 3.11 and ours 3.12.
   - `lint` runs pre-commit with `SKIP=pytest,docs`. The hooks include shellcheck, `scripts/check-compose.sh` and
     `mrh-services check projects`.
   - Tests run on Windows too, so they must need no Docker and no network.
@@ -134,6 +166,8 @@ GitHub Actions deploys over **Tailscale + SSH** to the local VM and the VPS.
 - `uv run python -m pytest`: all tests with coverage. One test:
   `uv run python -m pytest tests/test_payload.py::test_valid_message`.
 - `uv run mrh-services check projects`: validates the manifests.
+- `uv run mrh-services render-compose projects > compose.projects.yaml`: run after changing a `forecaster`
+  section.
 - `uv run mkdocs serve` previews the docs; `uv run mkdocs build --strict` is the CI check.
 - **The stack, on a Linux VM:**
   - `scripts/init-env.sh localhost` (cloud: `<ip-with-dashes>.sslip.io EMAIL`) creates `.env` and `secrets/`.

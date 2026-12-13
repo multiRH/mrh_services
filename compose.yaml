@@ -1,6 +1,9 @@
 # mrh_services: one Docker Compose stack for one VM (local or cloud).
 #
-#   docker compose up -d --build --wait     # COMPOSE_FILE in .env adds compose.local.yaml on a local VM
+#   docker compose up -d --build --wait
+#
+# COMPOSE_FILE in .env (scripts/init-env.sh) adds compose.projects.yaml (generated: one forecaster per project)
+# and, on a local VM, compose.local.yaml.
 #
 # Public ports: 80/443 (caddy) and 8883 (MQTTS). Everything else stays on the internal network.
 # Settings and secrets come from .env (scripts/init-env.sh, see .env.example).
@@ -15,7 +18,7 @@ x-defaults: &defaults
     options: { max-size: "10m", max-file: "3" }
 
 x-platform-image: &platform-image
-  build: .
+  build: { context: ., target: platform }
   image: ghcr.io/multirh/mrh-services:${PLATFORM_TAG:-local}
 
 services:
@@ -54,6 +57,7 @@ services:
       MLFLOW_DB_PASSWORD: ${MLFLOW_DB_PASSWORD:?}
       INGEST_DB_PASSWORD: ${INGEST_DB_PASSWORD:?}
       GRAFANA_DB_PASSWORD: ${GRAFANA_DB_PASSWORD:?}
+      FORECASTER_DB_PASSWORD: ${FORECASTER_DB_PASSWORD:?}
       TIMESCALEDB_TELEMETRY: "off"
     volumes:
       - ./db/init:/docker-entrypoint-initdb.d:ro
@@ -145,6 +149,19 @@ services:
       test: ["CMD", "test", "-f", "/tmp/mqtt-connected"]
       interval: 15s
       retries: 6
+
+  # Issues forecasts for every project with a `forecaster` section (services in compose.projects.yaml).
+  scheduler:
+    <<: [*defaults, *platform-image]
+    command: ["schedule"]
+    mem_limit: 128m
+    environment:
+      DATABASE_URL: postgresql://forecaster:${FORECASTER_DB_PASSWORD}@db:5432/platform
+      PROJECTS_DIR: /projects
+    volumes:
+      - ./projects:/projects:ro
+    depends_on:
+      migrate: { condition: service_completed_successfully }
 
   grafana:
     <<: *defaults

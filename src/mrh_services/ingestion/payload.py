@@ -1,8 +1,9 @@
 """Validate an MQTT message and turn it into a measurement row.
 
 Topic: `<project>/<station>/measurements`. Payload: a JSON object with the project's timestamp key (RFC 3339,
-with a time zone) and any of its measurement keys as numbers. Unknown keys are ignored; anything else invalid is
-rejected with a message that says why.
+with a time zone) and any of its measurement keys as numbers; `null` or a missing key is stored as NULL. Unknown
+keys are ignored; anything else invalid is rejected with a message that says why. Values are stored raw: valid
+ranges are applied when reading (`<id>.valid_measurements`), so one bad sensor value never drops a message.
 """
 
 import json
@@ -97,8 +98,8 @@ def parse_message(
         raise InvalidMessage(f"'{project.timestamp}' is in the future: {raw_time}")
 
     values = {
-        column: _number(key, data[key])
-        for key, column in project.measurements.items()
+        quantity.column: _number(key, data[key])
+        for key, quantity in project.measurements.items()
         if key in data and data[key] is not None
     }
     if not values:

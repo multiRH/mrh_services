@@ -66,6 +66,13 @@ jobs:
         run: |
           sudo ss -ltnp | grep -E ':(80|443|8883)\s' || echo "ports 80, 443 and 8883 are free"
           for port in 80 443 8883; do sudo fuser -k -n tcp "$port" || true; done
+      - uses: astral-sh/setup-uv@v10.4.2 # no floating major tag upstream
+        with:
+          enable-cache: true
+      - name: Add the CI-only smoke project (generic forecaster)
+        run: |
+          mkdir -p projects/smoke && cp tests/smoke/project.yaml projects/smoke/
+          uv run --locked mrh-services render-compose projects > compose.projects.yaml
       - name: Start the stack (local CA)
         run: |
           scripts/init-env.sh localhost

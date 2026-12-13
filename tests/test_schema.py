@@ -2,8 +2,8 @@
 
 from contextlib import contextmanager
 
-from mrh_services.db.schema import compression_statements, migrate, schema_statements
-from mrh_services.projects.manifest import Project
+from mrh_services.db.schema import column_comment, compression_statements, migrate, schema_statements
+from mrh_services.projects.manifest import Project, Quantity
 
 
 def render(statements):
@@ -18,7 +18,38 @@ def test_schema_statements(project):
     assert any("create_hypertable('aq.measurements'" in s for s in sql)
     assert any("remove_retention_policy('aq.measurements'" in s for s in sql)
     assert 'GRANT SELECT, INSERT ON "aq".measurements TO "ingest"' in sql
+    assert 'GRANT SELECT ON "aq".valid_measurements TO "forecaster"' in sql
+    assert 'GRANT SELECT ON "aq".measurements TO "forecaster"' not in sql  # the view only
     assert any('TO "grafana_ro"' in s for s in sql)
+    forecasts = next(s for s in sql if "forecasts (" in s)
+    assert "horizon smallint NOT NULL, window_end timestamptz NOT NULL" in forecasts
+    assert "PRIMARY KEY (station, target, issued_at, horizon)" in forecasts
+
+
+def test_valid_measurements_view_and_comments():
+    project = Project(
+        id="aq",
+        title="x",
+        measurements={
+            "TEM": {"column": "tem", "unit": "°C"},
+            "HUM": {"column": "hum", "unit": "%", "min": 0, "max": 100},
+            "CO2": {"column": "co2", "min": 0},
+        },
+    )
+    sql = render(schema_statements(project))
+    drop = sql.index('DROP VIEW IF EXISTS "aq".valid_measurements')
+    view = sql[drop + 1]
+    assert view.startswith('CREATE VIEW "aq".valid_measurements AS SELECT time, station, "tem" AS "tem", ')
+    assert 'CASE WHEN "hum" >= 0.0 AND "hum" <= 100.0 THEN "hum" END AS "hum"' in view
+    assert 'CASE WHEN "co2" >= 0.0 THEN "co2" END AS "co2"' in view
+    assert view.endswith('FROM "aq".measurements')
+    assert sql.index(next(s for s in sql if "GRANT SELECT ON ALL TABLES" in s)) > drop  # the new view is granted
+    assert """COMMENT ON COLUMN "aq".measurements."hum" IS 'payload key HUM; unit %; valid 0..100'""" in sql
+
+
+def test_column_comment():
+    assert column_comment(Quantity(column="co2"), "CO2") == "payload key CO2"
+    assert column_comment(Quantity(column="co2", max=5000), "CO2") == "payload key CO2; valid ..5000"
 
 
 def test_retention_policy():

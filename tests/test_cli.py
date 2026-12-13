@@ -62,3 +62,45 @@ def test_settings_from_env():
 def test_settings_errors(env):
     with pytest.raises(ConfigError):
         Settings.from_env(env)
+
+
+def test_render_compose_prints(capsys):
+    assert cli.main(["render-compose", str(REPO_PROJECTS)]) == 0
+    assert capsys.readouterr().out.startswith("# Generated")
+
+
+def test_render_compose_check(tmp_path, capsys):
+    target = tmp_path / "compose.projects.yaml"
+    assert cli.main(["render-compose", str(REPO_PROJECTS), "--check", str(target)]) == 1
+    assert "out of date" in capsys.readouterr().err
+    cli.main(["render-compose", str(REPO_PROJECTS)])
+    target.write_text(capsys.readouterr().out, encoding="utf-8")
+    assert cli.main(["render-compose", str(REPO_PROJECTS), "--check", str(target)]) == 0
+
+
+def test_forecast_once(monkeypatch, write_manifest, capsys):
+    import mrh_services.forecasting.scheduler as scheduler
+
+    path = write_manifest(
+        "aq",
+        {
+            "id": "aq",
+            "title": "x",
+            "measurements": {"CO2": "co2"},
+            "forecaster": {"targets": ["co2"]},
+        },
+    )
+    monkeypatch.setenv("DATABASE_URL", "postgresql://test")
+    monkeypatch.setenv("PROJECTS_DIR", str(path.parents[1]))
+    monkeypatch.setattr(scheduler, "run_project", lambda *a: scheduler.RunResult(forecast=["PGB/co2"]))
+    assert cli.main(["forecast-once", "aq"]) == 0
+    assert "PGB/co2" in capsys.readouterr().out
+    monkeypatch.setattr(scheduler, "run_project", lambda *a: scheduler.RunResult(failed=["PGB/co2"]))
+    assert cli.main(["forecast-once", "aq"]) == 1
+
+
+def test_forecast_once_unknown_project(monkeypatch, capsys):
+    monkeypatch.setenv("DATABASE_URL", "postgresql://test")
+    monkeypatch.setenv("PROJECTS_DIR", str(REPO_PROJECTS))
+    assert cli.main(["forecast-once", "aq"]) == 2  # aq has no forecaster section yet
+    assert "no forecaster" in capsys.readouterr().err

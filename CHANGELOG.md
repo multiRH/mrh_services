@@ -5,7 +5,33 @@ one section per pull request, newest first.
 
 ## [Unreleased]
 
-### Platform stack with multi-project ingestion (PR #2, not merged yet)
+### Forecasting: scheduler, generic forecaster and per-project services (PR #3, not merged yet)
+
+#### Added
+- Manifest section `forecaster` (image and tag, model name template, alias, targets, inputs, frequency, window,
+  horizon, interval, memory) and the table `<project>.forecasts` with the role `forecaster`.
+- Generic forecaster image (`Dockerfile` target `forecaster`): serves any MLflow pyfunc per station at the alias
+  `champion`, follows promotions without a redeploy; project images build `FROM` it.
+- Scheduler service: every `interval_minutes`, reads the last window per station, calls the project's forecaster
+  and writes the forecasts; `mrh-services forecast-once <project>` for one round now.
+- `compose.projects.yaml` generated from the manifests (`mrh-services render-compose`), checked in pre-commit.
+- Smoke test of the whole forecasting chain in CI (CI-only project `tests/smoke/project.yaml`), served like the
+  aq_forecasting models.
+- Aligned with the aq_forecasting data contract: measurements with unit and valid range in the manifest, the view
+  `<project>.valid_measurements` (ranges checked on read, readings stored raw), model I/O as `records`
+  (`ForecastRequest` / `ForecastResponse`) or `frame`, window settings read from the model's `forecaster_spec`
+  metadata, and `horizon` / `window_end` in `<project>.forecasts`.
+- `aq` dashboard: forecast vs measured in 15-minute steps with a 1000 ppm line, accuracy per horizon, model in
+  use and delayed forecasts; measurement panels show valid readings only.
+- README badges.
+
+#### Fixed
+- Smoke test: the MLflow check ran an empty script (`docker run` without `-i`) and always passed; it now runs,
+  with a readable CA file and a check model that handles list input.
+
+**LLM usage:** none (no application LLM calls). Coding-assistant tokens (Claude Code) are not included.
+
+### Platform stack with multi-project ingestion ([PR #2](https://github.com/multiRH/mrh_services/pull/2), merged 2026-12-13)
 
 #### Added
 - Docker Compose stack for one VM (local or cloud): Caddy (HTTPS, hosts `dashboard.`, `mlflow.`, `mqtt.`),

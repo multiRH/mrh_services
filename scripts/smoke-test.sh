@@ -3,6 +3,8 @@
 #   docker compose up -d --build --wait && scripts/smoke-test.sh
 # MQTTS -> ingestion -> TimescaleDB for project "aq", the MQTT ACL, invalid payloads, MLflow auth + run +
 # registry + alias through Caddy, and Grafana with its data source. Test data is removed at the end.
+# With the CI-only project projects/smoke (see tests/smoke/project.yaml) it also tests forecasting:
+# measurements -> scheduler -> generic forecaster -> MLflow model at @champion -> smoke.forecasts.
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
 cd "$(dirname "$0")/.."
@@ -22,6 +24,10 @@ psql_platform() { docker compose exec -T db psql -U postgres -d platform -tAc "$
 cleanup() {
     psql_platform "DELETE FROM $project.measurements WHERE station LIKE 'SMOKE%'" >/dev/null || true
     scripts/remove-station.sh "$project" "$station" >/dev/null 2>&1 || true
+    if [[ -f projects/smoke/project.yaml ]]; then
+        psql_platform "DELETE FROM smoke.measurements; DELETE FROM smoke.forecasts" >/dev/null || true
+        scripts/remove-station.sh smoke "$station" >/dev/null 2>&1 || true
+    fi
 }
 trap cleanup EXIT
 
@@ -30,6 +36,7 @@ curl_tls=()
 mqtt_ca=/etc/ssl/certs/ca-certificates.crt
 if [[ ${CERT_ISSUER:-} == local ]]; then
     docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt ./local-ca.crt >/dev/null
+    chmod 644 ./local-ca.crt   # a public CA certificate; containers read it as another user
     curl_tls=(--cacert ./local-ca.crt)
     mqtt_ca=/caddy/caddy/pki/authorities/local/root.crt
 fi
@@ -72,18 +79,22 @@ ok "MQTT ACL blocks other stations' topics"
 ok "MLflow requires a login"
 
 ca_mount=()
-[[ ${CERT_ISSUER:-} == local ]] && ca_mount=(-v "$PWD/local-ca.crt:/tmp/ca.crt:ro" -e REQUESTS_CA_BUNDLE=/tmp/ca.crt)
-docker run --rm "${ca_mount[@]}" --add-host "mlflow.$DOMAIN:host-gateway" \
-    -e MLFLOW_TRACKING_URI="https://mlflow.$DOMAIN" \
-    -e MLFLOW_TRACKING_USERNAME="$MLFLOW_USER" -e MLFLOW_TRACKING_PASSWORD="$MLFLOW_PASSWORD" \
-    -e MODEL="$model" mrh/mlflow:3.18.0 python - <<'PY'
+[[ ${CERT_ISSUER:-} == local ]] && ca_mount=(-v "$PWD/local-ca.crt:/etc/mrh/ca.crt:ro" -e REQUESTS_CA_BUNDLE=/etc/mrh/ca.crt)
+mlflow_python() { # mlflow_python [docker run args...] < script.py: Python in the MLflow image, through Caddy
+    # -i matters: without it docker passes no stdin and python runs an empty script (and "succeeds").
+    docker run --rm -i "${ca_mount[@]}" --add-host "mlflow.$DOMAIN:host-gateway" \
+        -e MLFLOW_TRACKING_URI="https://mlflow.$DOMAIN" \
+        -e MLFLOW_TRACKING_USERNAME="$MLFLOW_USER" -e MLFLOW_TRACKING_PASSWORD="$MLFLOW_PASSWORD" \
+        "$@" mrh/mlflow:3.18.0 python -
+}
+mlflow_python -e MODEL="$model" <<'PY'
 import os
 import mlflow
 from mlflow.tracking import MlflowClient
 
 class Plus1(mlflow.pyfunc.PythonModel):
     def predict(self, context, model_input):
-        return model_input + 1
+        return [value + 1 for value in model_input]
 
 name = os.environ["MODEL"]
 mlflow.set_experiment("smoke-test")
@@ -108,5 +119,89 @@ grafana=(-u "$GRAFANA_ADMIN_USER:$GRAFANA_ADMIN_PASSWORD")
     || fail "Grafana data source"
 [[ $(https dashboard /api/dashboards/uid/aq-overview "${grafana[@]}") == 200 ]] || fail "aq dashboard missing"
 ok "Grafana, the platform data source and the aq dashboard"
+
+# 4. Forecasting (CI-only project "smoke", generic forecaster image), served like aq_forecasting models:
+#    records in and out, window settings from the model's metadata "forecaster_spec" (3 steps of 1 minute, 4 out).
+if [[ -f projects/smoke/project.yaml ]]; then
+    scripts/add-station.sh smoke "$station" "$password" >/dev/null
+
+    # A model per station at @champion: returns last CO2 + 1 ... + 4 (model from code: no pickling).
+    model_dir=$(mktemp -d)
+    cat > "$model_dir/model.py" <<'PY'
+import mlflow
+from mlflow.models import set_model
+
+
+class LastPlusStep(mlflow.pyfunc.PythonModel):
+    def predict(self, context, model_input, params=None):
+        out = []
+        for request in model_input:
+            last = request["measurements"][-1]["CO2"]
+            out.append({"station": request["station"], "co2_ppm": [last + step for step in range(1, 5)]})
+        return out
+
+
+set_model(LastPlusStep())
+PY
+    chmod 755 "$model_dir" && chmod 644 "$model_dir/model.py"
+    mlflow_python -v "$model_dir:/models:ro" -e MODEL="smoke-co2-$station" <<'PY'
+import os
+import mlflow
+from mlflow import MlflowClient
+
+name = os.environ["MODEL"]
+spec = {"features": ["CO2", "TEM"], "target": "CO2", "input_sequence_length": 3, "output_sequence_length": 4,
+        "freq": "1min"}
+mlflow.set_experiment("smoke-test-forecast")
+with mlflow.start_run():
+    info = mlflow.pyfunc.log_model(name="model", python_model="/models/model.py", registered_model_name=name,
+                                   metadata={"forecaster_spec": spec})
+MlflowClient().set_registered_model_alias(name, "champion", info.registered_model_version)
+print(f"registered {name} v{info.registered_model_version} at champion")
+PY
+
+    # Readings for the minutes base-3 .. base (CO2 400, 410, 420, 430), plus an out-of-range CO2 (-5) and a
+    # null TEM: both are stored raw and read as NULL in smoke.valid_measurements, so the averages ignore them.
+    base=$(( $(date -u +%s) / 60 * 60 ))
+    publish() { # publish SECONDS_FROM_BASE JSON_FIELDS
+        local ts
+        ts=$(date -u -d "@$((base + $1))" +%Y-%m-%dT%H:%M:%SZ)
+        docker compose exec -T mosquitto mosquitto_pub -h 127.0.0.1 -p 8883 --cafile "$mqtt_ca" --insecure \
+            -u "smoke.$station" -P "$password" -q 1 -t "smoke/$station/measurements" -m "{\"ts\": \"$ts\", $2}"
+    }
+    for minute in 0 1 2 3; do
+        publish $(( (minute - 3) * 60 )) "\"CO2\": $((400 + minute * 10)), \"TEM\": 20"
+    done
+    publish -90 '"CO2": -5, "TEM": null'
+    for _ in $(seq 1 15); do
+        [[ $(psql_platform "SELECT count(*) FROM smoke.measurements WHERE station = '$station'") == 5 ]] && break
+        sleep 2
+    done
+    [[ $(psql_platform "SELECT count(*) FROM smoke.measurements WHERE station = '$station'") == 5 ]] \
+        || fail "smoke measurements not stored"
+    [[ $(psql_platform "SELECT count(*) FROM smoke.valid_measurements
+                        WHERE station = '$station' AND co2 IS NULL AND tem IS NULL") == 1 ]] \
+        || fail "out-of-range value not NULL in smoke.valid_measurements"
+    ok "raw readings stored; out-of-range and null values are NULL in smoke.valid_measurements"
+
+    docker compose exec -T scheduler mrh-services forecast-once smoke || fail "forecast-once smoke failed"
+    # The window ends with the last complete minute: base-1 (CO2 420), or base if the minute has turned since.
+    values=$(psql_platform "SELECT string_agg(value::text || '@' || horizon, ',' ORDER BY horizon)
+                            FROM smoke.forecasts WHERE station = '$station' AND target = 'co2'
+                            AND horizon_ts = window_end + horizon * INTERVAL '1 minute'")
+    [[ $values == "421@1,422@2,423@3,424@4" || $values == "431@1,432@2,433@3,434@4" ]] \
+        || fail "unexpected forecasts: '$values' (expected 421..424 or 431..434 at horizons 1..4)"
+    ok "scheduler -> forecaster (records, forecaster_spec) -> MLflow @champion -> smoke.forecasts"
+
+    mlflow_python -e MODEL="smoke-co2-$station" >/dev/null <<'PY'
+import os
+from mlflow import MlflowClient
+
+client = MlflowClient()
+client.delete_registered_model(os.environ["MODEL"])
+client.delete_experiment(client.get_experiment_by_name("smoke-test-forecast").experiment_id)
+PY
+    rm -rf "$model_dir"
+fi
 
 echo "smoke test passed"

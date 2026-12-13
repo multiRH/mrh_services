@@ -1,4 +1,5 @@
-"""Command line of the platform image: `mrh-services check | migrate | ingest`."""
+"""Command line of the platform images: `mrh-services check | render-compose | migrate | ingest | schedule |
+forecast-once | forecaster`."""
 
 import argparse
 import logging
@@ -45,14 +46,79 @@ def _ingest(_args: argparse.Namespace) -> int:  # pragma: no cover - runs until 
     return 0
 
 
+def _render_compose(args: argparse.Namespace) -> int:
+    from mrh_services.forecasting.compose import render
+
+    text = render(load_projects(Path(args.projects_dir)))
+    if args.check is None:
+        sys.stdout.buffer.write(text.encode())  # LF on every OS (the file is committed)
+        sys.stdout.flush()
+        return 0
+    current = Path(args.check).read_text(encoding="utf-8") if Path(args.check).exists() else ""
+    if current != text:
+        print(
+            f"error: {args.check} is out of date; run: mrh-services render-compose {args.projects_dir} > {args.check}",
+            file=sys.stderr,
+        )
+        return 1
+    print(f"ok   {args.check} matches the manifests")
+    return 0
+
+
+def _forecast_settings() -> tuple[Settings, dict]:
+    settings = Settings.from_env()
+    return settings, load_projects(settings.projects_dir)
+
+
+def _schedule(_args: argparse.Namespace) -> int:  # pragma: no cover - runs until stopped
+    from mrh_services.forecasting.scheduler import PostgresStore, run_forever
+
+    settings, projects = _forecast_settings()
+    run_forever(projects, PostgresStore(settings.database_url))
+    return 0
+
+
+def _forecast_once(args: argparse.Namespace) -> int:
+    from datetime import UTC, datetime
+
+    from mrh_services.forecasting.scheduler import PostgresStore, http_info, http_post, run_project
+
+    settings, projects = _forecast_settings()
+    project = projects.get(args.project)
+    if project is None or project.forecaster is None:
+        print(f"error: project '{args.project}' does not exist or has no forecaster", file=sys.stderr)
+        return 2
+    result = run_project(project, PostgresStore(settings.database_url), http_post, http_info, datetime.now(UTC))
+    print(f"forecast: {result.forecast}, skipped: {result.skipped}, failed: {result.failed}")
+    return 1 if result.failed else 0
+
+
+def _forecaster(_args: argparse.Namespace) -> int:  # pragma: no cover - started in the forecaster container
+    from mrh_services.forecasting.server import main as serve
+
+    serve()
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="mrh-services", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     check = commands.add_parser("check", help="validate the project manifests (no database needed)")
     check.add_argument("projects_dir", nargs="?", default="projects")
     check.set_defaults(func=_check)
+    render_compose = commands.add_parser("render-compose", help="print compose.projects.yaml from the manifests")
+    render_compose.add_argument("projects_dir", nargs="?", default="projects")
+    render_compose.add_argument("--check", metavar="FILE", help="fail if FILE differs instead of printing")
+    render_compose.set_defaults(func=_render_compose)
     commands.add_parser("migrate", help="create or update every project's schema").set_defaults(func=_migrate)
     commands.add_parser("ingest", help="run the MQTT ingestion service").set_defaults(func=_ingest)
+    commands.add_parser("schedule", help="issue forecasts for every project, forever").set_defaults(func=_schedule)
+    once = commands.add_parser("forecast-once", help="issue one round of forecasts for a project now")
+    once.add_argument("project")
+    once.set_defaults(func=_forecast_once)
+    commands.add_parser("forecaster", help="serve MLflow models over HTTP (forecaster image)").set_defaults(
+        func=_forecaster
+    )
     return parser
 
 

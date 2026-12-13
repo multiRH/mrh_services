@@ -1,13 +1,23 @@
 # mrh_services
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![REUSE status](https://api.reuse.software/badge/github.com/multiRH/mrh_services)](https://api.reuse.software/info/github.com/multiRH/mrh_services)
+[![Project status: WIP](https://www.repostatus.org/badges/latest/wip.svg)](https://www.repostatus.org/#wip)
 [![CI](https://github.com/multiRH/mrh_services/actions/workflows/ci.yml/badge.svg)](https://github.com/multiRH/mrh_services/actions/workflows/ci.yml)
 [![Docs](https://img.shields.io/badge/docs-GitHub%20Pages-blue)](https://multirh.github.io/mrh_services/)
+[![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://www.python.org/downloads/)
+[![uv](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge/v0.json)](https://github.com/astral-sh/uv)
+[![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
+[![pre-commit](https://img.shields.io/badge/pre--commit-enabled-brightgreen?logo=pre-commit)](https://github.com/pre-commit/pre-commit)
+[![Conventional Commits](https://img.shields.io/badge/Conventional%20Commits-1.0.0-%23FE5196?logo=conventionalcommits&logoColor=white)](https://conventionalcommits.org)
+[![Citation](https://img.shields.io/badge/cite-CITATION.cff-blue.svg)](CITATION.cff)
 
 The shared platform of the multiRH projects, on **one Linux VM** (local, or a cloud VPS with a public IP):
 
 - **MQTTS** broker (Mosquitto, one login per station) and a **multi-project ingestion** service
 - **TimescaleDB**, one schema per project
 - **MLflow** tracking server and model registry for the models that are served
+- **Forecasting**: a scheduler and one forecaster per project (the project's image) serving the `champion` models
 - **Grafana** dashboards, one folder per project
 - **Caddy** reverse proxy with automatic HTTPS, daily **backups**
 
@@ -44,7 +54,8 @@ operations, deployment set-up).
 
 ```text
 compose.yaml, compose.local.yaml   the stack; local override with Caddy's local CA
-Dockerfile, src/mrh_services/      platform image: manifests, migrations, ingestion (Python)
+compose.projects.yaml              generated: one forecaster per project (mrh-services render-compose)
+Dockerfile, src/mrh_services/      platform and forecaster images: manifests, migrations, ingestion, forecasting
 projects/<id>/                     one folder per project: project.yaml + Grafana dashboards
 caddy/ mlflow/ db/init/ mosquitto/ grafana/   service configuration
 scripts/                           init-env, bootstrap-vm, add-station, add-mlflow-user, smoke-test, backup

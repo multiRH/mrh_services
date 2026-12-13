@@ -51,7 +51,26 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "ppm"
+          "unit": "ppm",
+          "custom": {
+            "axisLabel": "CO2 (ppm)",
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "transparent",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1000
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -65,9 +84,10 @@
           "format": "time_series",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT time_bucket($__interval, time) AS time, station AS metric, avg(co2) AS value\nFROM aq.measurements\nWHERE $__timeFilter(time) AND station IN ($station)\nGROUP BY 1, 2 ORDER BY 1"
+          "rawSql": "SELECT time_bucket($__interval, time) AS time, station AS metric, avg(co2) AS value\nFROM aq.valid_measurements\nWHERE $__timeFilter(time) AND station IN ($station)\nGROUP BY 1, 2 ORDER BY 1"
         }
-      ]
+      ],
+      "description": "The dashed line at 1000 ppm: ventilation advised."
     },
     {
       "id": 2,
@@ -99,7 +119,7 @@
           "format": "time_series",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT time_bucket($__interval, time) AS time, station AS metric, avg(tem) AS value\nFROM aq.measurements\nWHERE $__timeFilter(time) AND station IN ($station)\nGROUP BY 1, 2 ORDER BY 1"
+          "rawSql": "SELECT time_bucket($__interval, time) AS time, station AS metric, avg(tem) AS value\nFROM aq.valid_measurements\nWHERE $__timeFilter(time) AND station IN ($station)\nGROUP BY 1, 2 ORDER BY 1"
         }
       ]
     },
@@ -119,7 +139,7 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "humidity"
+          "unit": "percent"
         },
         "overrides": []
       },
@@ -133,7 +153,7 @@
           "format": "time_series",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT time_bucket($__interval, time) AS time, station AS metric, avg(hum) AS value\nFROM aq.measurements\nWHERE $__timeFilter(time) AND station IN ($station)\nGROUP BY 1, 2 ORDER BY 1"
+          "rawSql": "SELECT time_bucket($__interval, time) AS time, station AS metric, avg(hum) AS value\nFROM aq.valid_measurements\nWHERE $__timeFilter(time) AND station IN ($station)\nGROUP BY 1, 2 ORDER BY 1"
         }
       ]
     },
@@ -153,7 +173,10 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "none"
+          "unit": "none",
+          "custom": {
+            "axisLabel": "VOC (sensor index)"
+          }
         },
         "overrides": []
       },
@@ -167,7 +190,7 @@
           "format": "time_series",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT time_bucket($__interval, time) AS time, station AS metric, avg(voc) AS value\nFROM aq.measurements\nWHERE $__timeFilter(time) AND station IN ($station)\nGROUP BY 1, 2 ORDER BY 1"
+          "rawSql": "SELECT time_bucket($__interval, time) AS time, station AS metric, avg(voc) AS value\nFROM aq.valid_measurements\nWHERE $__timeFilter(time) AND station IN ($station)\nGROUP BY 1, 2 ORDER BY 1"
         }
       ]
     },
@@ -235,6 +258,181 @@
           "rawSql": "SELECT station, max(time) AS last_seen, max(time) < now() - INTERVAL '30 minutes' AS stale\nFROM aq.measurements\nGROUP BY station ORDER BY station"
         }
       ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "CO2: latest forecast vs measured",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "platform-timescaledb"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 16
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ppm",
+          "custom": {
+            "axisLabel": "CO2 (ppm)",
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "transparent",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1000
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "platform-timescaledb"
+          },
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT time_bucket('15 minutes', time) AS time, station || ' measured' AS metric, avg(co2) AS value\nFROM aq.valid_measurements\nWHERE $__timeFilter(time) AND station IN ($station)\nGROUP BY 1, 2 ORDER BY 1"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "platform-timescaledb"
+          },
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT f.horizon_ts AS time, f.station || ' forecast' AS metric, f.value AS value\nFROM aq.forecasts f\nJOIN (SELECT station, max(issued_at) AS issued_at FROM aq.forecasts WHERE target = 'co2' GROUP BY station) l\n  USING (station, issued_at)\nWHERE f.target = 'co2' AND f.station IN ($station)\nORDER BY 1"
+        }
+      ],
+      "description": "Measured CO2 in the 15-minute steps the model uses, and the latest forecast of each station (12 steps after the last complete step). The line at 1000 ppm: ventilation advised."
+    },
+    {
+      "type": "barchart",
+      "title": "CO2 forecast accuracy per horizon",
+      "description": "Mean absolute error of past forecasts by steps ahead (1 step = 15 minutes); it grows with the horizon.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "platform-timescaledb"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 24
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "platform-timescaledb"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "WITH measured AS (\n  SELECT time_bucket('15 minutes', time) AS t, station, avg(co2) AS co2\n  FROM aq.valid_measurements\n  WHERE $__timeFilter(time) AND station IN ($station)\n  GROUP BY 1, 2\n)\nSELECT f.horizon * 15 || ' min' AS horizon, avg(abs(f.value - m.co2)) AS mae_ppm\nFROM aq.forecasts f\nJOIN measured m ON m.station = f.station AND m.t = f.horizon_ts\nWHERE f.target = 'co2' AND f.station IN ($station) AND $__timeFilter(f.horizon_ts)\nGROUP BY f.horizon ORDER BY f.horizon"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ppm",
+          "custom": {
+            "axisLabel": "mean absolute error (ppm)"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "xField": "horizon",
+        "showValue": "auto",
+        "legend": {
+          "showLegend": false
+        }
+      }
+    },
+    {
+      "type": "table",
+      "title": "Model in use",
+      "description": "Model and version of each station's latest forecast: a promotion (new champion) shows here.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "platform-timescaledb"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 24
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "platform-timescaledb"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT DISTINCT ON (station) station, model_name, model_version, issued_at AS last_forecast\nFROM aq.forecasts\nWHERE target = 'co2' AND station IN ($station)\nORDER BY station, issued_at DESC"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "type": "table",
+      "title": "Forecast delayed (none in 30 min)",
+      "description": "The forecaster skips a station while its window has a missing step or value, or has no model.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "platform-timescaledb"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 24
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "platform-timescaledb"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT station, max(issued_at) AS last_forecast,\n       max(issued_at) < now() - INTERVAL '30 minutes' AS delayed\nFROM aq.forecasts\nWHERE target = 'co2' AND station IN ($station)\nGROUP BY station ORDER BY station"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
     }
   ]
 }
