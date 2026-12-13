@@ -5,9 +5,13 @@ serving, a forecast API and a dashboard. Projects (starting with `aq_forecasting
 without platform code changes. The same Docker Compose stack runs on a local VM and on a cloud VPS.
 
 !!! note "Status"
-    The platform is being built. So far: the design, the deployment set-up and the CI checks. The stack, the user
-    guide and the architecture pages follow.
+    Phase 1 in progress. Running: the stack (MQTTS, multi-project ingestion, TimescaleDB, MLflow, Grafana,
+    backups). Next: the per-project forecasters and the forecast API, then automated deploys.
 
+- [User guide](user-guide.md): dashboard, connecting a station, publishing a model. No programming needed.
+- [Architecture](architecture.md): services, data flow, security, memory limits.
+- [Projects](projects.md): how a project joins with one folder.
+- [VM set-up](vm-setup.md) and [Operations](operations.md): for administrators.
 - [Deployment set-up](deployment-setup.md): one-time accounts, keys and secrets for automated deploys.
 - [API reference](reference.md): generated from the docstrings in `src/`.
 - [Changelog](changelog.md).

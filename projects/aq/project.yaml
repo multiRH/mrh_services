@@ -1,0 +1,16 @@
+# Project manifest: everything the platform needs to onboard a project, without code changes.
+# The folder name must equal `id`. Checked by `mrh-services check projects` (pre-commit and CI).
+id: aq                       # database schema, MQTT topic prefix, API route, Grafana folder
+title: Air quality forecasting
+
+# Stations publish to aq/<station>/measurements, e.g.
+#   {"ts": "2026-12-08T12:00:00Z", "TEM": 21.4, "HUM": 41.0, "VOC": 102, "CO2": 612}
+timestamp: ts                # payload key with the RFC 3339 time of the reading
+measurements:                # payload key: column in aq.measurements (double precision)
+  TEM: tem
+  HUM: hum
+  VOC: voc
+  CO2: co2
+
+compress_after_days: 30      # TimescaleDB compression of older chunks
+# retention_days: 730        # optional: drop raw data older than this

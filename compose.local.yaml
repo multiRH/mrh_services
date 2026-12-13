@@ -1,0 +1,9 @@
+# Local VM override: certificates from Caddy's own CA instead of Let's Encrypt.
+# scripts/init-env.sh localhost sets COMPOSE_FILE=compose.yaml:compose.local.yaml and CERT_ISSUER=local.
+# With DOMAIN=localhost, dashboard.localhost and mlflow.localhost resolve to 127.0.0.1 in browsers and curl.
+# Trust Caddy's root certificate (scripts/smoke-test.sh copies it to ./local-ca.crt) or accept the warning.
+
+services:
+  caddy:
+    environment:
+      CADDY_GLOBAL: local_certs

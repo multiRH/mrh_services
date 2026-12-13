@@ -1,0 +1,8 @@
+# Fixed part of the ACL; start.sh and add-station.sh append the stations (mosquitto_auth/stations.acl):
+#   user <project>.<station>
+#   topic write <project>/<station>/measurements
+
+# Internal consumer (ingestion service) and the healthcheck.
+user ingest
+topic read +/+/measurements
+topic read $SYS/broker/version

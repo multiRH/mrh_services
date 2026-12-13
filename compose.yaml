@@ -1,0 +1,198 @@
+# mrh_services: one Docker Compose stack for one VM (local or cloud).
+#
+#   docker compose up -d --build --wait     # COMPOSE_FILE in .env adds compose.local.yaml on a local VM
+#
+# Public ports: 80/443 (caddy) and 8883 (MQTTS). Everything else stays on the internal network.
+# Settings and secrets come from .env (scripts/init-env.sh, see .env.example).
+# Memory limits are sized for a 6 GB VPS (docs/vm-setup.md); the database is the last one the OOM killer picks.
+
+name: mrh
+
+x-defaults: &defaults
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+x-platform-image: &platform-image
+  build: .
+  image: ghcr.io/multirh/mrh-services:${PLATFORM_TAG:-local}
+
+services:
+  caddy:
+    <<: *defaults
+    image: caddy:2.11-alpine
+    ports: ["80:80", "443:443"]
+    mem_limit: 128m
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+      ACME_EMAIL: ${ACME_EMAIL:-}
+      CADDY_GLOBAL: ${CADDY_GLOBAL:-}
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./secrets/mlflow-users:/etc/caddy/mlflow-users:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:2019/config/"]
+      interval: 10s
+      retries: 6
+
+  db:
+    <<: *defaults
+    image: timescale/timescaledb:2.25.0-pg17
+    # Tuned for a 2 GB limit; db/init replaces the image's own init scripts (including timescaledb-tune).
+    command: >
+      postgres -c shared_buffers=512MB -c effective_cache_size=1536MB -c work_mem=16MB
+      -c maintenance_work_mem=128MB -c max_connections=50
+    mem_limit: 2g
+    oom_score_adj: -500
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      PLATFORM_ADMIN_DB_PASSWORD: ${PLATFORM_ADMIN_DB_PASSWORD:?}
+      MLFLOW_DB_PASSWORD: ${MLFLOW_DB_PASSWORD:?}
+      INGEST_DB_PASSWORD: ${INGEST_DB_PASSWORD:?}
+      GRAFANA_DB_PASSWORD: ${GRAFANA_DB_PASSWORD:?}
+      TIMESCALEDB_TELEMETRY: "off"
+    volumes:
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d platform"]
+      interval: 10s
+      retries: 6
+
+  # Creates or updates each project's schema from projects/*/project.yaml, then exits.
+  migrate:
+    <<: *platform-image
+    command: ["migrate"]
+    restart: "no"
+    mem_limit: 128m
+    environment:
+      DATABASE_URL: postgresql://platform_admin:${PLATFORM_ADMIN_DB_PASSWORD}@db:5432/platform
+      PROJECTS_DIR: /projects
+    volumes:
+      - ./projects:/projects:ro
+    depends_on:
+      db: { condition: service_healthy }
+
+  mlflow:
+    <<: *defaults
+    build: ./mlflow
+    image: mrh/mlflow:3.18.0
+    command: >
+      mlflow server --host 0.0.0.0 --port 5000 --workers 2
+      --backend-store-uri postgresql+psycopg://mlflow:${MLFLOW_DB_PASSWORD}@db:5432/mlflow
+      --artifacts-destination /mlartifacts --serve-artifacts
+      --allowed-hosts mlflow.${DOMAIN},mlflow.${DOMAIN}:443,mlflow:5000,localhost:5000
+    mem_limit: 768m
+    volumes:
+      - mlflow_artifacts:/mlartifacts
+    depends_on:
+      db: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/health')"]
+      interval: 15s
+      start_period: 30s
+      retries: 6
+
+  mosquitto:
+    <<: *defaults
+    image: eclipse-mosquitto:2.0.23
+    ports: ["8883:8883"]
+    mem_limit: 64m
+    environment:
+      MQTT_CERT_DIR: /caddy/caddy/certificates/${CERT_ISSUER:-acme-v02.api.letsencrypt.org-directory}/mqtt.${DOMAIN}
+      MQTT_INGEST_PASSWORD: ${MQTT_INGEST_PASSWORD:?set MQTT_INGEST_PASSWORD in .env}
+    # Copies Caddy's certificate where mosquitto can read it, (re)creates the internal ingest user and builds
+    # the ACL from mosquitto/acl.base + the stations. Restart to load a renewed certificate.
+    entrypoint: ["/bin/sh", "/mosquitto/config/start.sh"]
+    volumes:
+      - ./mosquitto:/mosquitto/config:ro
+      - caddy_data:/caddy:ro
+      - mosquitto_auth:/mosquitto/auth
+      - mosquitto_data:/mosquitto/data
+    depends_on:
+      caddy: { condition: service_healthy }
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          mosquitto_sub -h 127.0.0.1 -p 1883 -u ingest -P "$$MQTT_INGEST_PASSWORD"
+          -t '$$SYS/broker/version' -C 1 -W 5
+      interval: 15s
+      start_period: 60s
+      retries: 6
+
+  ingestion:
+    <<: [*defaults, *platform-image]
+    command: ["ingest"]
+    mem_limit: 128m
+    environment:
+      DATABASE_URL: postgresql://ingest:${INGEST_DB_PASSWORD}@db:5432/platform
+      PROJECTS_DIR: /projects
+      MQTT_HOST: mosquitto
+      MQTT_USER: ingest
+      MQTT_PASSWORD: ${MQTT_INGEST_PASSWORD}
+    volumes:
+      - ./projects:/projects:ro
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      mosquitto: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/mqtt-connected"]
+      interval: 15s
+      retries: 6
+
+  grafana:
+    <<: *defaults
+    image: grafana/grafana:12.4.0
+    mem_limit: 384m
+    environment:
+      GF_SERVER_ROOT_URL: https://dashboard.${DOMAIN}/
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GRAFANA_DB_PASSWORD: ${GRAFANA_DB_PASSWORD}
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./projects:/var/lib/grafana/dashboards:ro   # one folder per project, from projects/<id>/*.json
+      - grafana_data:/var/lib/grafana
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
+      interval: 15s
+      retries: 6
+
+  backup:
+    <<: *defaults
+    image: timescale/timescaledb:2.25.0-pg17   # same image: pg_dump matches the server
+    entrypoint: ["/bin/sh", "/backup.sh"]
+    mem_limit: 256m
+    environment:
+      PGHOST: db
+      PGUSER: postgres
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-7}
+      BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-86400}
+    volumes:
+      - ./scripts/backup.sh:/backup.sh:ro
+      - mlflow_artifacts:/mlartifacts:ro
+      - ${BACKUP_DIR:-./backups}:/backups
+    depends_on:
+      db: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "db"]
+      interval: 60s
+
+volumes:
+  caddy_data:
+  caddy_config:
+  db_data:
+  mlflow_artifacts:
+  mosquitto_auth:
+  mosquitto_data:
+  grafana_data:

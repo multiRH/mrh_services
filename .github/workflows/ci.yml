@@ -1,4 +1,5 @@
 # Required checks on main (branch ruleset): lint, test (ubuntu-latest), test (windows-latest), docs.
+# smoke (the whole stack, end to end) runs on every PR too; add it to the ruleset when it has proven stable.
 # Renaming a job or a matrix value changes the check name and blocks merging until the ruleset is updated.
 name: CI
 
@@ -54,3 +55,21 @@ jobs:
           enable-cache: true
       # Same command as .github/workflows/pages.yml.
       - run: uv run --locked --only-group docs mkdocs build --strict --site-dir site
+
+  smoke:
+    name: smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Start the stack (local CA)
+        run: |
+          scripts/init-env.sh localhost
+          docker compose up -d --build --wait
+      - name: Smoke test
+        run: scripts/smoke-test.sh
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs --no-color
+      - name: Stop
+        if: always()
+        run: docker compose down -v

@@ -5,168 +5,140 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## What this is
 
 `multiRH/mrh_services`: the shared **multi-project platform** for IoT ingestion, model serving, API and dashboard.
-Projects (starting with `aq_forecasting`) are onboarded through config only, with no platform code changes.
-Phase 1 is one Docker Compose stack on one Linux VM. The **same stack must run on a local VM and on a cloud VPS**
-with a public IP (provider not chosen yet).
+Projects (starting with `aq_forecasting`) join through config only (`projects/<id>/`), with no platform code
+changes. It is one Docker Compose stack on one Linux VM, and the **same stack runs on a local VM and on a cloud
+VPS** (4 vCPU, 6 GB RAM, 400 GB on a single SSD, KVM, Ubuntu 24.04).
 
-**Current state:** project tooling only: CI, pre-commit, the docs site and one test. No services exist yet.
-`src/mrh_services/__init__.py` holds a placeholder `main()` behind the `mrh-services` script, and `README.md` is
-empty. The runtime dependencies (streamlit, pandas, reportlab…) are
-generic defaults from `setup_project.py`, not chosen for this platform. Review them before building on them.
+**Phase 1 roadmap**, one PR each:
 
-## Reference implementation: `.temp/environment_infra/`
+1. **Done:** the stack (Caddy, Mosquitto, TimescaleDB, MLflow, Grafana, backups), the `migrate` and `ingestion`
+   services driven by the manifests, the scripts, the smoke test and the docs.
+2. **Next:** per-project forecasters, generated from `project.yaml`, plus the generic forecast API.
+3. **After that:** image builds, `deploy.sh` and the Tailscale deploy workflow.
 
-`.temp/environment_infra/` is a local clone of `multiRH/environment_infra` (its own git repo, gitignored here).
-It is a working, tested **single-project** version of this platform for `aq_forecasting`, running on a local VM
-or a cloud VPS. Read its `compose.yaml`, `scripts/` and `docs/architecture.md` before designing anything here,
-and port its patterns instead of reinventing them:
+## Architecture (read several files to see it)
 
-- **One stack, two targets.**
-  - Cloud: `scripts/init-env.sh <ip-with-dashes>.sslip.io EMAIL` gets Let's Encrypt certificates without buying a
-    domain.
-  - Local: `scripts/init-env.sh localhost` also writes `COMPOSE_FILE=compose.yaml:compose.local.yaml` and
-    `CERT_ISSUER=local`. The override switches Caddy to `local_certs`, and `*.localhost` resolves to 127.0.0.1.
-  - `init-env.sh` writes `.env` with random secrets (mode 600) for either case. `scripts/bootstrap-vm.sh`
-    prepares a fresh Ubuntu VM (Docker, ufw, a weekly timer that reloads the MQTT certificate).
-- **Host routing.** Caddy serves `<service>.$DOMAIN`. The `mqtt.` site block exists only so Caddy obtains a
-  certificate. `mosquitto/start.sh` copies that certificate from the `caddy_data` volume, and the directory
-  depends on `CERT_ISSUER`. Mosquitto reads it only at start, so `reload-mqtt-cert.sh` restarts it.
+- **Python package (`src/mrh_services`).** The platform image (`Dockerfile`, `ghcr.io/multirh/mrh-services`) runs
+  `mrh-services check | migrate | ingest` (`cli.py`):
+  - `projects/manifest.py` holds the `Project` pydantic model. The project id becomes the schema name, the MQTT
+    topic prefix and the Grafana folder, which is why it is restricted to `^[a-z][a-z0-9_]{1,30}$` and reserved
+    names are refused.
+  - `db/schema.py` contains `migrate`, which runs at **every start** and is additive and idempotent: it creates the
+    schema and table, adds columns, makes the table a hypertable, sets the retention policy and grants access.
+    Compression is enabled only when it is still off. It never drops or renames anything, so those changes need a
+    manual migration.
+  - `ingestion/payload.py` validates a message against its manifest. `writer.py` inserts with
+    `ON CONFLICT (station, time) DO NOTHING`. `service.py` keeps a QoS 1 persistent session and, while the
+    database is down, retries the current message forever with backoff. Only the paho loop (`run`) needs a real
+    broker.
+- **Database.** `db/init/01-init.sh` runs only on an empty volume. It creates the roles (`platform_admin` owns
+  the project schemas, `ingest` inserts, `grafana_ro` reads, `mlflow`) and the databases (`platform` with
+  TimescaleDB, `mlflow`). The project schemas come from `migrate`, not from init scripts. Mounting `db/init`
+  replaces the image's own init scripts, including timescaledb-tune, so Postgres is tuned with `-c` flags in
+  `compose.yaml`.
 - **MQTT.**
-  - TLS on 8883 is public. Plain 1883 is reachable only on the internal network, for internal consumers.
-  - Each station logs in with its station ID as the user name, and the ACL is `pattern write aq/%u/measurements`.
-  - `add-station.sh` edits the password file, then sends `kill -HUP 1` to Mosquitto.
-  - The internal consumer user (`telegraf`) is reserved and recreated from `.env` at every start.
-- **Database.**
-  - One TimescaleDB instance holds the database `mlflow` and the database `aq`, with one role per client
-    (`ingest` inserts, `grafana_ro` reads, `api` reads measurements and writes forecasts).
-  - `db/init/` runs only on an empty volume, so schema changes need a migration. `schema.sql.in` keeps the `.in`
-    suffix so the Postgres entrypoint doesn't run it twice.
-  - Telegraf never creates tables.
-- **Models** (port in step 2, see "Model serving" below; the smoke test's MLflow part waits until then too).
-  - MLflow sits behind Caddy basic auth. The bcrypt hash in `.env` must be single-quoted because it contains `$`.
-  - The custom `mlflow/Dockerfile` only adds psycopg and a non-root user.
-  - MLflow 3 checks the Host header (`--allowed-hosts`), so any new host name must be added there.
-  - The API loads `models:/<name>@champion`.
-- **App images.** Pulled from GHCR by `APP_TAG`, under the compose profiles `app` (API) and `jobs` (trainer).
-- **Operations.**
-  - The `backup` service runs `pg_dumpall` and archives the artifacts daily.
-  - `smoke-test.sh` checks the stack end to end: MQTTS → DB, the ACL is refused, MLflow login, run, registry and
-    alias, and Grafana. CI runs it as the `smoke` job.
-  - `check-compose.sh` validates both compose files with dummy values, so every new required variable must be
-    added to it.
-- **Portability.** Scripts set `MSYS_NO_PATHCONV=1` so they also work from Git Bash on Windows. Ports published
-  by Docker bypass ufw, so publish only 80, 443 and 8883.
-- **Docs.** MkDocs `readthedocs` theme (`mkdocs.yml`, `.github/workflows/pages.yml`), Mermaid through
-  `fence_div_format`, a user guide for non-programmers in `docs/user-guide.md`, and a short version in the README.
+  - Users are named `<project>.<station>`. Each station gets an explicit ACL entry in the `mosquitto_auth` volume
+    (`stations.acl`).
+  - `mosquitto/start.sh` builds `acl` from `acl.base` plus `stations.acl` at every start. `add-station.sh` and
+    `remove-station.sh` rebuild it and send `kill -HUP 1`.
+  - No `pattern %u` ACL is used, because Mosquitto refuses `/` in `%u`.
+  - The internal user `ingest` is recreated from `.env` at every start.
+  - TLS: Caddy issues the `mqtt.` certificate. `start.sh` copies it (the directory depends on `CERT_ISSUER`), and
+    a weekly timer restarts Mosquitto to load renewals.
+- **Caddy hosts:** `dashboard.`, `mlflow.` and `mqtt.` + `DOMAIN`.
+  - MLflow logins live in `secrets/mlflow-users`, which Caddy imports into `basic_auth`.
+  - Edit that file **in place** (same inode), because it is a single-file bind mount; `add-mlflow-user.sh` does
+    this.
+  - MLflow 3 checks the Host header (`--allowed-hosts` in `compose.yaml`).
+- **Grafana:** `./projects` is mounted as the dashboards folder with `foldersFromFilesStructure`. Dashboards use
+  the datasource uid `platform-timescaledb`.
+- **Memory:** limits are sized for 6 GB (`docs/architecture.md`). The database has `oom_score_adj: -500`. A new
+  service needs a `mem_limit`.
 
-**What changes here:**
+## Models (decided)
 
-| `environment_infra` (single project) | Here (multi-project) |
-|---|---|
-| Telegraf does the ingestion, with no custom code | A custom `ingestion` service reads project manifests (`project.yaml`: topics, schema, horizon, route) |
-| One project | `api` (FastAPI) serves `/v1/{project}/...` with an API key per project and rate limits |
-| Topics for one project | Per-project MQTT users and topic ACLs |
-| One database schema | A per-project schema or a `project_id` column |
-| No platform images | The platform's own images (ingestion, API) on GHCR: slim, non-root, deployed by tag |
+- **Training:** developers train locally, with a local MLflow for experiments and artifacts.
+- **Promoted versions:** only these go to the platform MLflow (`https://mlflow.<DOMAIN>`, one Caddy login per
+  developer). Their artifacts live in the `mlflow_artifacts` volume, served by MLflow itself (`--serve-artifacts`).
+  No MinIO or S3 is needed.
+- **Names and aliases:** one registered model per station, `<project>-<target>-<station>` (e.g. `aq-co2-UTEC`),
+  with the aliases `challenger` (new candidate) and `champion` (served). Promotion is a recorded alias move by the
+  project's promotion script, with metrics and who/when in tags. It needs no redeploy. Rollback points `champion`
+  at the previous version.
+- **Serving (next PR):**
+  - Each project's **forecaster runs in the project's own image**, which holds the code and dependencies but not
+    the model. That keeps one project's ML dependencies out of the platform.
+  - The forecaster loads `models:/<name>@champion` over `http://mlflow:5000` on the internal network and reloads
+    when the alias moves. It checks the model's pinned package version against the image.
+  - Every 15 minutes it writes forecasts to `<project>.forecasts`. The platform API only reads that table.
+  - `project.yaml` pins the image tag; code changes arrive as a reviewed tag bump.
+- **What lives in `aq_forecasting`:** the pyfunc packaging, the lineage tags and the promotion script.
+- **Not on the VPS:** no training (the old `trainer` profile was dropped) and no model files in git.
 
-**Model serving (decided):** the model is baked into a per-project image, never into the shared platform image.
+## Reference: `.temp/environment_infra/`
 
-- **Who builds it.** The project's own CI (e.g. `aq_forecasting`) builds
-  `ghcr.io/multirh/<project>-api:<model-version>` with the model inside. Model files go into the image, never into
-  git.
-- **The image package must be private.** This repo is public, so a public package would expose the model. The VPS
-  pulls with a read-only GHCR token.
-- **What the platform does.** `project.yaml` pins that image tag, so promotion is a reviewed PR and rollback is a
-  `git revert` or the previous tag. The platform `api` is a gateway: API keys, rate limits, and routing
-  `/v1/{project}/…` to the project's container on the internal network. It never loads models itself.
-- **Step 1, now (no MLflow server on the platform yet):** the project trains wherever it does today, and its CI
-  copies the resulting model file into the image. Do not add MLflow to the stack yet.
-- **Step 2, later:** add the MLflow server (ported from `environment_infra`). The project CI then downloads
-  `models:/<name>/<version>` from it before building the image. The image layout, `project.yaml` and the gateway
-  stay the same.
-
-Do not edit `.temp/` as part of this project. Its `git` commands act on `environment_infra`, not on this repo.
+This is a local clone of `multiRH/environment_infra`, the single-project predecessor; it is gitignored here.
+Most patterns were ported from it. Its `git` commands act on that repo, not this one. Don't edit it.
 
 ## Requirements and constraints (from the task brief)
 
-- **Ports:** only 80/443 (Caddy) and 8883 (MQTTS) are public. Everything else stays on a private Docker network,
-  and the database is never exposed.
-- **Reproducible from the repo:** no manual server edits. A new environment comes up with one documented
-  sequence of commands.
-- **Promotion and rollback:** promoting a model is a reviewed change to `project.yaml` (a pinned version or an
-  alias), not a file copied to the server. Deploys are by image tag, and the previous tag is kept for rollback.
-- **Environments:** at least `staging` (a local VM or compose) and `production`.
+- **Ports:** only 80/443 (Caddy) and 8883 (MQTTS) are public; the database is never exposed. Ports published by
+  Docker bypass ufw.
+- **Reproducible from the repo:** no manual server edits.
+- **Deploys and environments:** deploys are by image tag, and the previous tag is kept for rollback. Staging is
+  the CI stack or the local VM; production is the VPS.
 - **Terraform/OpenTofu:** ask the user which cloud provider to target before writing any.
-- **Repo hygiene:** never commit secrets, certificates, model files, `.env` or backups. Prefer boring,
-  well-documented tools.
-- **Acceptance test:** onboarding a new project (manifest, MQTT credentials, published model, config PR) shows
-  data in the database, working `/v1/{project}/forecast` and the dashboard panels, with no platform code changes.
-- **Deliverables:** the compose stack, proxy and broker config, `.env.example`, Dockerfiles, GitHub Actions
-  (build, test, deploy, rollback), a Terraform skeleton, backups, monitoring, a runbook in `docs/`, and a smoke test
-  (publish a fake MQTT message, then check the DB write and the API response).
+- **Never commit** `.env`, `secrets/`, certificates (`local-ca.crt`), backups or model files.
+- **Acceptance test:** a new project shows data in the database, `/v1/{project}/forecast` and dashboard panels,
+  with no platform code changes.
 
 ## Workflow
 
-- **GitHub and PRs:** the remote is `origin` = `git@github.com:multiRH/mrh_services.git` (public). Work on feature
-  branches, open PRs with `gh`, and ask before pushing.
-- **Required checks on `main`:** `lint`, `test (ubuntu-latest)`, `test (windows-latest)` and `docs`, all from
-  `.github/workflows/ci.yml`. These names must match the branch ruleset, so renaming a job or a matrix value blocks
-  merging until the ruleset is updated.
-  - `lint` runs pre-commit with `SKIP=pytest,docs`.
-  - `test` runs pytest on both operating systems, so scripts and paths must also work on Windows.
-  - `docs` runs `mkdocs build --strict`, the same command as `pages.yml`.
-- **Docs:** MkDocs with the built-in `readthedocs` theme and mkdocstrings (`docs/reference.md`). The site is
-  published on GitHub Pages (`https://multirh.github.io/mrh_services/`). `docs/changelog.md` includes `CHANGELOG.md`
-  through snippets. Strict mode rejects links to files outside `docs/`, so link to them by their GitHub URL. Keep
-  `mkdocs<2`.
-- **Line endings:** `.gitattributes` forces LF and the `mixed-line-ending` hook enforces it. The developer machine
-  is Windows with `core.autocrlf=true`.
+- **GitHub:** the remote is `origin` = `multiRH/mrh_services` (public). Work on feature branches, open PRs with
+  `gh`, and ask before pushing. `main` is protected by the ruleset `protect-main`.
+- **Required checks:** `lint`, `test (ubuntu-latest)`, `test (windows-latest)` and `docs`
+  (`.github/workflows/ci.yml`).
+  - Renaming a job or a matrix value blocks merging until the ruleset is updated.
+  - `smoke` (the full stack plus `scripts/smoke-test.sh`) runs on every PR but is not required yet.
+  - `lint` runs pre-commit with `SKIP=pytest,docs`. The hooks include shellcheck, `scripts/check-compose.sh` and
+    `mrh-services check projects`.
+  - Tests run on Windows too, so they must need no Docker and no network.
+- **Docs:** MkDocs `readthedocs` theme with mkdocstrings, on GitHub Pages (`https://multirh.github.io/mrh_services/`).
+  - Strict mode rejects links to files outside `docs/`, so use GitHub URLs for those. Keep `mkdocs<2`.
+  - Update `docs/user-guide.md` and the short README guide together.
+- **Line endings:** `.gitattributes` forces LF. The developer machine is Windows with `core.autocrlf=true`, and
+  scripts set `MSYS_NO_PATHCONV=1` for Git Bash. Docker Desktop is installed, but its engine is often stopped, so
+  rely on CI's `smoke` job for the stack.
+- **New required variables:** add them to `.env.example`, `scripts/init-env.sh` and the dummy values in
+  `scripts/check-compose.sh`.
 
-## CI/CD and deployment (decided, not built yet)
+## CI/CD and deployment (decided, PR 3)
 
-Fully automated from merge to running containers. GitHub Actions pushes the deploy over **Tailscale + SSH** to both
-the local VM and the cloud VPS.
+GitHub Actions deploys over **Tailscale + SSH** to the local VM and the VPS.
 
-1. **Project repo** (e.g. `aq_forecasting`): on merge, CI builds and pushes `ghcr.io/multirh/<project>-api:<sha>`
-   (`GITHUB_TOKEN`, `packages: write`). It then opens a PR here that bumps the tag in `project.yaml`, using a
-   GitHub App token. Renovate is the alternative for these bumps.
-2. **This repo:** every PR, bump PRs included, runs pre-commit, `docker compose config` and the full stack plus
-   smoke test on the runner. That ephemeral stack is the automated staging. On merge, CI builds the platform
-   images (ingestion, API gateway) tagged `<sha>`, then deploys.
-3. **Deploy jobs:** the GitHub Environments `local` and `production` each run `deploy.sh <sha>` on their machine:
-   `git checkout <sha>` → `docker compose pull` → `up -d --wait` → `smoke-test.sh`. On failure, the script checks
-   out the previous SHA, brings the stack back up and fails the job. Production depends only on CI. The local
-   deploy runs in parallel and does not block it, because the local VM may be switched off.
-
-**How the runner reaches the machines:**
-
-- **Tailscale.** The GitHub job joins the tailnet as an ephemeral `tag:ci` node, through `tailscale/github-action`
-  with OAuth client secrets. Both machines join as `tag:deploy`; tagged nodes don't expire. The ACL lets
-  `tag:ci` reach `tag:deploy` on port 22 only. Tailscale needs only outbound connections, so it works behind NAT
-  with no port forwarding.
-- **SSH.** Plain OpenSSH over the tailnet, as a `deploy` user. Its key has a forced command in `authorized_keys`,
-  so it can only run `deploy.sh`, never open a shell. Each Environment stores its own key, its Tailscale host name
-  and its pinned `known_hosts`.
-- **Machines.** `bootstrap-vm.sh` installs Docker, Tailscale (`--advertise-tags=tag:deploy`), the `deploy` user,
-  and a read-only GHCR login (`read:packages`) for the private images. The repo lives at `/opt/mrh_services`, and
-  `.env` comes from `init-env.sh` and stays on the machine; workflows never see the application secrets.
-- **VPS firewall.** 80, 443 and 8883 are public. Port 22 is **closed to the internet**: reach the VPS through
-  Tailscale. On the local VM (WSL 2 included), systemd must be enabled for Tailscale and Docker.
-- **One-time manual set-up** (accounts, keys, secrets): `docs/deployment-setup.md`. Tailscale policy:
-  `tailscale/policy.hujson`. Keep both in step with the workflows and secret names.
-- **Fallback if Tailscale is dropped:** a pull agent, a systemd timer on each machine that deploys new commits on
-  `main` and reports a commit status. No self-hosted runners: the repo is public.
+1. **Project repos:** CI pushes `ghcr.io/multirh/<project>-…:<sha>` (a private package), then opens a tag-bump PR
+   here using a GitHub App token.
+2. **This repo:** on merge, CI builds `mrh-services:<sha>`, then the GitHub Environments `local` and `production`
+   each run `deploy.sh <sha>`: `git checkout` → `docker compose pull` → `up -d --wait` → `smoke-test.sh`, with an
+   automatic rollback on failure. The local deploy does not block production.
+3. **Network:** the job joins the tailnet as an ephemeral `tag:ci` node; the machines are `tag:deploy`. The ACL
+   allows port 22 only. The `deploy` user's key has a forced command that can only run `deploy.sh`. Port 22 on the
+   VPS is closed to the internet.
+4. **Manual setup:** `docs/deployment-setup.md` and `tailscale/policy.hujson`. Keep them in step with the
+   workflows. Fallback if Tailscale is dropped: a pull agent. No self-hosted runners, because the repo is public.
 
 ## Commands
 
-- `uv sync`: installs from `uv.lock`, including the default groups `dev` and `docs`. `uv add [--group dev] <pkg>`
-  adds a dependency.
-- `uv run pre-commit install` once, then `uv run pre-commit run --all-files`: the same checks CI runs.
-- `uv run python -m pytest`: all tests, with coverage. One test:
-  `uv run python -m pytest tests/test_entry_point.py::test_main_prints_greeting`.
-- `uv run ruff check --fix`: lint and fix the Python code.
-- `uv run mkdocs serve`: preview the docs locally. `uv run mkdocs build --strict` runs the same check as CI.
-- `uv run streamlit skills --yes`: recreates `.claude/skills/developing-with-streamlit` and
-  `.agents/skills/developing-with-streamlit`. Both are symlinks into `.venv` and break when `.venv` is rebuilt.
+- `uv sync`: installs everything, including the default groups `dev` and `docs`.
+- `uv run pre-commit run --all-files`: the same checks CI runs.
+- `uv run python -m pytest`: all tests with coverage. One test:
+  `uv run python -m pytest tests/test_payload.py::test_valid_message`.
+- `uv run mrh-services check projects`: validates the manifests.
+- `uv run mkdocs serve` previews the docs; `uv run mkdocs build --strict` is the CI check.
+- **The stack, on a Linux VM:**
+  - `scripts/init-env.sh localhost` (cloud: `<ip-with-dashes>.sslip.io EMAIL`) creates `.env` and `secrets/`.
+  - `docker compose up -d --build --wait`, then `scripts/smoke-test.sh`.
+  - `scripts/add-station.sh PROJECT STATION`, `scripts/add-mlflow-user.sh USER [--remove]`.
+  - `docker compose down -v` deletes all data.
 
-`setup_project.py` is the one-off bootstrap script, not part of the platform.
+`setup_project.py` is the one-off bootstrap script that created the repo, not part of the platform.
