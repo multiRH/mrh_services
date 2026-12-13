@@ -9,8 +9,9 @@ Projects (starting with `aq_forecasting`) are onboarded through config only, wit
 Phase 1 is one Docker Compose stack on one Linux VM. The **same stack must run on a local VM and on a cloud VPS**
 with a public IP (provider not chosen yet).
 
-**Current state:** a fresh `uv` scaffold. `src/mrh_services/__init__.py` holds a placeholder `main()` behind the
-`mrh-services` script, and `README.md` is empty. The runtime dependencies (streamlit, pandas, reportlab…) are
+**Current state:** project tooling only: CI, pre-commit, the docs site and one test. No services exist yet.
+`src/mrh_services/__init__.py` holds a placeholder `main()` behind the `mrh-services` script, and `README.md` is
+empty. The runtime dependencies (streamlit, pandas, reportlab…) are
 generic defaults from `setup_project.py`, not chosen for this platform. Review them before building on them.
 
 ## Reference implementation: `.temp/environment_infra/`
@@ -108,12 +109,18 @@ Do not edit `.temp/` as part of this project. Its `git` commands act on `environ
 
 - **GitHub and PRs:** the remote is `origin` = `git@github.com:multiRH/mrh_services.git` (public). Work on feature
   branches, open PRs with `gh`, and ask before pushing.
-- **Docs:** MkDocs with the built-in `readthedocs` theme, published on GitHub Pages
-  (`https://multirh.github.io/mrh_services/`). CI and `pages.yml` both run `mkdocs build --strict`. Copy the
-  setup from `.temp/environment_infra/mkdocs.yml` and `.github/workflows/pages.yml`, and keep `mkdocs<2`.
-- **Checks:** pre-commit runs the same hooks locally and in CI. Use `.temp/environment_infra/.pre-commit-config.yaml` as the
-  starting point (yamllint, shellcheck, `docker compose config`, the docs build), plus ruff and pytest once there
-  is Python code.
+- **Required checks on `main`:** `lint`, `test (ubuntu-latest)`, `test (windows-latest)` and `docs`, all from
+  `.github/workflows/ci.yml`. These names must match the branch ruleset, so renaming a job or a matrix value blocks
+  merging until the ruleset is updated.
+  - `lint` runs pre-commit with `SKIP=pytest,docs`.
+  - `test` runs pytest on both operating systems, so scripts and paths must also work on Windows.
+  - `docs` runs `mkdocs build --strict`, the same command as `pages.yml`.
+- **Docs:** MkDocs with the built-in `readthedocs` theme and mkdocstrings (`docs/reference.md`). The site is
+  published on GitHub Pages (`https://multirh.github.io/mrh_services/`). `docs/changelog.md` includes `CHANGELOG.md`
+  through snippets. Strict mode rejects links to files outside `docs/`, so link to them by their GitHub URL. Keep
+  `mkdocs<2`.
+- **Line endings:** `.gitattributes` forces LF and the `mixed-line-ending` hook enforces it. The developer machine
+  is Windows with `core.autocrlf=true`.
 
 ## CI/CD and deployment (decided, not built yet)
 
@@ -150,9 +157,15 @@ the local VM and the cloud VPS.
 - **Fallback if Tailscale is dropped:** a pull agent, a systemd timer on each machine that deploys new commits on
   `main` and reports a commit status. No self-hosted runners: the repo is public.
 
-## Commands (so far)
+## Commands
 
-- `uv sync`: installs from `uv.lock`. `uv add [--group dev] <pkg>` adds a dependency.
+- `uv sync`: installs from `uv.lock`, including the default groups `dev` and `docs`. `uv add [--group dev] <pkg>`
+  adds a dependency.
+- `uv run pre-commit install` once, then `uv run pre-commit run --all-files`: the same checks CI runs.
+- `uv run python -m pytest`: all tests, with coverage. One test:
+  `uv run python -m pytest tests/test_entry_point.py::test_main_prints_greeting`.
+- `uv run ruff check --fix`: lint and fix the Python code.
+- `uv run mkdocs serve`: preview the docs locally. `uv run mkdocs build --strict` runs the same check as CI.
 - `uv run streamlit skills --yes`: recreates `.claude/skills/developing-with-streamlit` and
   `.agents/skills/developing-with-streamlit`. Both are symlinks into `.venv` and break when `.venv` is rebuilt.
 

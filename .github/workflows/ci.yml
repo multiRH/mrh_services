@@ -1,0 +1,56 @@
+# Required checks on main (branch ruleset): lint, test (ubuntu-latest), test (windows-latest), docs.
+# Renaming a job or a matrix value changes the check name and blocks merging until the ruleset is updated.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2 # no floating major tag upstream
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - name: pre-commit hooks (same as local; pytest and docs have their own jobs)
+        run: uv run --frozen pre-commit run --all-files --show-diff-on-failure
+        env:
+          SKIP: pytest,docs
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2 # no floating major tag upstream
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - run: uv run --frozen python -m pytest
+
+  docs:
+    name: docs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2 # no floating major tag upstream
+        with:
+          enable-cache: true
+      # Same command as .github/workflows/pages.yml.
+      - run: uv run --locked --only-group docs mkdocs build --strict --site-dir site

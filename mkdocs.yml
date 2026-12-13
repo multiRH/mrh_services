@@ -1,0 +1,52 @@
+# Documentation site on GitHub Pages (.github/workflows/pages.yml), Read the Docs layout.
+site_name: mrh_services
+site_description: Shared multi-project platform for IoT ingestion, model serving, API and dashboard.
+site_url: https://multirh.github.io/mrh_services/
+repo_url: https://github.com/multiRH/mrh_services
+copyright: Copyright &copy; 2026 multiRH project. MIT License.
+
+theme:
+  name: readthedocs
+  locale: en
+  highlightjs: true
+  hljs_languages: [yaml, bash, json, ini, python]
+  navigation_depth: 3
+  collapse_navigation: false
+  prev_next_buttons_location: both
+
+extra_javascript:
+  - https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js
+
+nav:
+  - Overview: index.md
+  - Deployment set-up: deployment-setup.md
+  - API reference: reference.md
+  - Changelog: changelog.md
+
+plugins:
+  - search
+  - mkdocstrings:
+      handlers:
+        python:
+          paths: [src]
+
+markdown_extensions:
+  - admonition
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.highlight:
+      use_pygments: false
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_div_format
+  - pymdownx.snippets:
+      base_path: ["."]
+      check_paths: true
+
+validation:
+  omitted_files: warn
+  absolute_links: warn
+  unrecognized_links: warn

@@ -10,7 +10,7 @@ Placeholders: `<tailnet>` is your Tailscale tailnet name; machine names are `mrh
 
 1. Create a Tailscale account for the team (sign in with the organisation's identity provider) and check the
    plan's user and device limits.
-2. **Access controls:** replace the policy with [`tailscale/policy.hujson`](../tailscale/policy.hujson) and save.
+2. **Access controls:** replace the policy with [`tailscale/policy.hujson`](https://github.com/multiRH/mrh_services/blob/main/tailscale/policy.hujson) and save.
    Tailscale runs the `tests` in the file and refuses the policy if they fail.
 3. **DNS:** keep MagicDNS on, so machines are reachable as `mrh-vps.<tailnet>.ts.net`.
 4. **OAuth client for CI** (Settings → OAuth clients; newer consoles call these *trust credentials*):
