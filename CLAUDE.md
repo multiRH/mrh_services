@@ -145,6 +145,8 @@ the local VM and the cloud VPS.
   `.env` comes from `init-env.sh` and stays on the machine; workflows never see the application secrets.
 - **VPS firewall.** 80, 443 and 8883 are public. Port 22 is **closed to the internet**: reach the VPS through
   Tailscale. On the local VM (WSL 2 included), systemd must be enabled for Tailscale and Docker.
+- **One-time manual set-up** (accounts, keys, secrets): `docs/deployment-setup.md`. Tailscale policy:
+  `tailscale/policy.hujson`. Keep both in step with the workflows and secret names.
 - **Fallback if Tailscale is dropped:** a pull agent, a systemd timer on each machine that deploys new commits on
   `main` and reports a commit status. No self-hosted runners: the repo is public.
 

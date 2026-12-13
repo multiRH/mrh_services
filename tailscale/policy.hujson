@@ -1,0 +1,25 @@
+// Tailscale access policy for mrh_services (paste into the admin console: Access controls).
+// Setup steps: docs/deployment-setup.md.
+//
+// - tag:deploy = the machines that run the stack (cloud VPS, local VM).
+// - tag:ci     = the ephemeral node a GitHub Actions deploy job creates; it may only reach SSH.
+// - Admins reach the machines for SSH and the web endpoints (port 22 is closed to the internet on the VPS).
+{
+	"tagOwners": {
+		"tag:ci":     ["autogroup:admin"],
+		"tag:deploy": ["autogroup:admin"],
+	},
+
+	"grants": [
+		// GitHub Actions deploy jobs: SSH only (the deploy key can only run deploy.sh).
+		{"src": ["tag:ci"], "dst": ["tag:deploy"], "ip": ["tcp:22"]},
+
+		// Administrators: SSH, HTTPS and MQTTS on the machines.
+		{"src": ["autogroup:admin"], "dst": ["tag:deploy"], "ip": ["tcp:22", "tcp:80", "tcp:443", "tcp:8883"]},
+	],
+
+	// Checked by Tailscale on every policy save: a mistake here is rejected instead of applied.
+	"tests": [
+		{"src": "tag:ci", "accept": ["tag:deploy:22"], "deny": ["tag:deploy:443", "tag:deploy:5432"]},
+	],
+}
