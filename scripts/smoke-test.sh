@@ -94,7 +94,7 @@ from mlflow.tracking import MlflowClient
 
 class Plus1(mlflow.pyfunc.PythonModel):
     def predict(self, context, model_input):
-        return model_input + 1
+        return [value + 1 for value in model_input]
 
 name = os.environ["MODEL"]
 mlflow.set_experiment("smoke-test")
