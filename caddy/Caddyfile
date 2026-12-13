@@ -1,7 +1,7 @@
 # Reverse proxy and automatic HTTPS for every public web endpoint.
 # {$VAR} values come from the environment (compose.yaml, .env).
 {
-	email {$ACME_EMAIL}
+	{$CADDY_EMAIL}
 	{$CADDY_GLOBAL}
 }
 

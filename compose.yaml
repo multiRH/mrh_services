@@ -26,7 +26,8 @@ services:
     mem_limit: 128m
     environment:
       DOMAIN: ${DOMAIN:?set DOMAIN in .env}
-      ACME_EMAIL: ${ACME_EMAIL:-}
+      # The whole "email ..." line, or nothing: Caddy refuses an empty "email" (local VMs have no address).
+      CADDY_EMAIL: ${ACME_EMAIL:+email ${ACME_EMAIL}}
       CADDY_GLOBAL: ${CADDY_GLOBAL:-}
     volumes:
       - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
