@@ -82,6 +82,6 @@ kernel's OOM killer picks.
 | Service | Limit | Service | Limit |
 | --- | --- | --- | --- |
 | `db` | 2 GB (`shared_buffers` 512 MB) | `grafana` | 384 MB |
-| `mlflow` | 768 MB (2 workers) | `backup` | 256 MB |
+| `mlflow` | 1 GB (1 worker) | `backup` | 256 MB |
 | `caddy` | 128 MB | `ingestion`, `migrate` | 128 MB each |
 | `mosquitto` | 64 MB | forecasters (next PR) | about 1 GB |

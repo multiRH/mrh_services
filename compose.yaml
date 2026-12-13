@@ -82,11 +82,12 @@ services:
     build: ./mlflow
     image: mrh/mlflow:3.18.0
     command: >
-      mlflow server --host 0.0.0.0 --port 5000 --workers 2
+      mlflow server --host 0.0.0.0 --port 5000 --workers 1
       --backend-store-uri postgresql+psycopg://mlflow:${MLFLOW_DB_PASSWORD}@db:5432/mlflow
       --artifacts-destination /mlartifacts --serve-artifacts
       --allowed-hosts mlflow.${DOMAIN},mlflow.${DOMAIN}:443,mlflow:5000,localhost:5000
-    mem_limit: 768m
+    # MLflow 3 runs a parent process, the worker and a job executor; 768 MB with 2 workers restarted in CI.
+    mem_limit: 1g
     volumes:
       - mlflow_artifacts:/mlartifacts
     depends_on:
