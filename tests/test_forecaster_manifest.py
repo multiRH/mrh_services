@@ -3,11 +3,12 @@
 from pathlib import Path
 
 import pytest
+import yaml
 
 from mrh_services.projects.manifest import Project, load_project
 
 BASE = {"id": "aq", "title": "Air quality", "measurements": {"CO2": "co2", "TEM": "tem"}}
-SPEC = {"targets": ["co2"], "frequency_minutes": 5, "window": 36, "horizon": 12}
+SPEC = {"targets": ["co2"]}
 
 
 def project(**forecaster):
@@ -18,19 +19,26 @@ def test_defaults_and_helpers():
     p = project()
     assert p.forecaster.alias == "champion"
     assert p.forecaster.image is None
-    assert p.forecast_inputs == ["co2", "tem"]
+    assert p.forecaster.model_input == "frame"
+    assert p.forecaster.window is None  # from the model's forecaster_spec
+    assert p.forecast_targets == ["co2"]
     assert p.model_name("co2", "UTEC") == "aq-co2-UTEC"
 
 
-def test_explicit_inputs_and_template():
-    p = project(inputs=["co2"], model="{station}-model")
-    assert p.forecast_inputs == ["co2"]
+def test_targets_and_inputs_by_payload_key():
+    p = project(targets=["CO2"], inputs=["TEM", "co2"], model="{station}-model")
+    assert p.forecast_targets == ["co2"]
     assert p.model_name("co2", "PGB") == "PGB-model"
+
+
+def test_records_input():
+    p = project(model_input="records", output_field="co2_ppm")
+    assert p.forecaster.output_field == "co2_ppm"
 
 
 def test_project_without_forecaster():
     p = Project.model_validate(BASE)
-    assert p.forecast_inputs == []
+    assert p.forecast_targets == []
     with pytest.raises(ValueError, match="no forecaster"):
         p.model_name("co2", "PGB")
 
@@ -38,8 +46,8 @@ def test_project_without_forecaster():
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        ({"targets": ["nox"]}, "unknown columns nox"),
-        ({"inputs": ["co2", "hum"]}, "unknown columns hum"),
+        ({"targets": ["nox"]}, "unknown measurements nox"),
+        ({"inputs": ["co2", "hum"]}, "unknown measurements hum"),
         ({"targets": []}, "at least 1"),
         ({"model": "aq-{target}"}, "must contain {station}"),
         ({"model": "{station}-{version}"}, "only"),
@@ -49,6 +57,8 @@ def test_project_without_forecaster():
         ({"alias": "has space"}, "pattern"),
         ({"window": 0}, "greater than"),
         ({"memory_mb": 64}, "greater than"),
+        ({"model_input": "records"}, "needs output_field"),
+        ({"model_input": "json"}, "records"),
     ],
 )
 def test_invalid_forecaster(change, message):
@@ -58,12 +68,11 @@ def test_invalid_forecaster(change, message):
 
 def test_ci_smoke_project_is_valid():
     path = Path(__file__).parent / "smoke" / "project.yaml"
-    # load_project checks id == folder name, so validate a copy in a folder named after the id.
-    smoke = Project.model_validate(__import__("yaml").safe_load(path.read_text(encoding="utf-8")))
+    smoke = Project.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
     assert smoke.id == "smoke"
-    assert smoke.forecaster.horizon == 4
+    assert (smoke.forecaster.model_input, smoke.forecaster.output_field) == ("records", "co2_ppm")
 
 
 def test_load_project_with_forecaster(write_manifest):
-    loaded = load_project(write_manifest("aq", {**BASE, "forecaster": SPEC}))
+    loaded = load_project(write_manifest("aq", {**BASE, "forecaster": {**SPEC, "window": 36}}))
     assert loaded.forecaster.window == 36

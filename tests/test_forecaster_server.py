@@ -10,8 +10,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from mrh_services.forecasting.contract import ForecastRequest, ForecastResponse
-from mrh_services.forecasting.server import Forecaster, ModelCache, ModelNotFound, serve
+from mrh_services.forecasting.contract import ForecastRequest, ForecastResponse, ModelSpec
+from mrh_services.forecasting.server import Forecaster, ModelCache, ModelNotFound, model_spec, serve
 
 T0 = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
 
@@ -26,7 +26,7 @@ class LastPlusStep:
 
     def predict(self, frame):
         self.frames.append(frame)
-        values = [frame["co2"].iloc[-1] + step for step in range(1, self.horizon + 1)]
+        values = [frame["CO2"].iloc[-1] + step for step in range(1, self.horizon + 1)]
         if self.kind == "array":
             return np.array(values).reshape(-1, 1)
         if self.kind == "frame":
@@ -66,7 +66,7 @@ def request(horizon=3, **change):
         "target": "co2",
         "horizon": horizon,
         "times": [T0 + timedelta(minutes=5 * i) for i in range(3)],
-        "inputs": {"co2": [400.0, 410.0, 420.0], "tem": [20.0, 20.5, 21.0]},
+        "inputs": {"CO2": [400.0, 410.0, 420.0], "TEM": [20.0, 20.5, 21.0]},
     }
     return ForecastRequest.model_validate({**data, **change})
 
@@ -100,7 +100,7 @@ def test_forecast_accepts_common_model_outputs(kind):
     response = forecaster.forecast(request())
     assert response == ForecastResponse(model="aq-co2-PGB", version="7", values=[421.0, 422.0, 423.0])
     frame = model.frames[0]
-    assert list(frame.columns) == ["co2", "tem"]
+    assert list(frame.columns) == ["CO2", "TEM"]
     assert frame.index[0] == pd.Timestamp(T0)
 
 
@@ -111,16 +111,98 @@ def test_forecast_rejects_wrong_length():
         forecaster.forecast(request(horizon=5))
 
 
-def test_info():
+def test_info_without_spec():
     forecaster = Forecaster("aq", "{station}", "champion", ModelCache(FakeRegistry({"PGB": "3"})))
-    assert forecaster.info("co2", "PGB").version == "3"
+    info = forecaster.info("co2", "PGB")
+    assert (info.version, info.spec) == ("3", None)
+
+
+class Metadata:
+    def __init__(self, metadata):
+        self.metadata = metadata
+
+
+AQ_SPEC = {"model_type": "BaseLSTM", "features": ["TEM", "HUM", "VOC"], "target": "CO2",
+           "input_sequence_length": 36, "output_sequence_length": 12, "freq": "15min"}  # fmt: skip
+
+
+class AqStyleModel:
+    """Like an aq_forecasting pyfunc: a list of ForecastRequest in, a list of ForecastResponse out."""
+
+    def __init__(self, response_kind="dict"):
+        self.metadata = Metadata({"forecaster_spec": AQ_SPEC})
+        self.response_kind = response_kind
+        self.inputs = []
+
+    def predict(self, requests):
+        self.inputs.append(requests)
+        [request] = requests
+        last = request["measurements"][-1]
+        co2 = [last["CO2"] + h for h in (1, 2, 3)]
+        response = {"station": request["station"], "horizons": [1, 2, 3], "co2_ppm": co2}
+        if self.response_kind == "pydantic":
+            from pydantic import BaseModel
+
+            class Response(BaseModel):
+                station: str
+                horizons: list[int]
+                co2_ppm: list[float]
+
+            return [Response(**response)]
+        if self.response_kind == "two":
+            return [response, response]
+        if self.response_kind == "nofield":
+            return [{"station": "x"}]
+        return [response]
+
+
+def test_model_spec_from_metadata():
+    assert model_spec(AqStyleModel()) == ModelSpec(inputs=["TEM", "HUM", "VOC"], window=36, horizon=12,
+                                                   frequency_minutes=15)  # fmt: skip
+    assert model_spec(object()) is None
+    no_freq = {**AQ_SPEC, "freq": None}
+    assert ModelSpec.from_metadata(no_freq).frequency_minutes is None
+    with pytest.raises(ValueError, match="whole number of minutes"):
+        ModelSpec.from_metadata({**AQ_SPEC, "freq": "90s"})
+
+
+def records_forecaster(model):
+    registry = FakeRegistry({"aq-co2-PGB": "4"})
+    registry.models[("aq-co2-PGB", "4")] = model
+    return Forecaster("aq", "{project}-{target}-{station}", "champion", ModelCache(registry), "records", "co2_ppm")
+
+
+@pytest.mark.parametrize("kind", ["dict", "pydantic"])
+def test_records_forecast(kind):
+    model = AqStyleModel(kind)
+    forecaster = records_forecaster(model)
+    response = forecaster.forecast(request())
+    assert response.values == [421.0, 422.0, 423.0]
+    [[sent]] = model.inputs
+    assert sent["station"] == "PGB"
+    assert sent["measurements"][0] == {"timestamp": T0, "CO2": 400.0, "TEM": 20.0}  # datetime, not a string
+    assert forecaster.info("co2", "PGB").spec.window == 36
+
+
+@pytest.mark.parametrize(("kind", "message"), [("two", "a list with one response"), ("nofield", "no field 'co2_ppm'")])
+def test_records_bad_output(kind, message):
+    with pytest.raises(ValueError, match=message):
+        records_forecaster(AqStyleModel(kind)).forecast(request())
+
+
+def test_forecaster_settings():
+    cache = ModelCache(FakeRegistry({}))
+    with pytest.raises(ValueError, match="'records' or 'frame'"):
+        Forecaster("aq", "{station}", "champion", cache, "json")
+    with pytest.raises(ValueError, match="needs an output field"):
+        Forecaster("aq", "{station}", "champion", cache, "records")
 
 
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        ({"inputs": {"co2": [1.0]}}, "1 values for 3 times"),
-        ({"inputs": {"co2": [1.0, float("nan"), 2.0]}}, "non-finite"),
+        ({"inputs": {"CO2": [1.0]}}, "1 values for 3 times"),
+        ({"inputs": {"CO2": [1.0, float("nan"), 2.0]}}, "non-finite"),
         ({"station": "a/b"}, "pattern"),
     ],
 )

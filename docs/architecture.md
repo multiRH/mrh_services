@@ -71,10 +71,12 @@ sequenceDiagram
   participant DB as TimescaleDB
   participant F as forecaster-<id>
   participant M as MLflow
-  S->>DB: last window per station (averaged per step)
-  S->>F: POST /forecast {station, target, horizon, times, inputs}
+  S->>F: GET /model-info (version, forecaster_spec)
   F->>M: version of <model>@champion (at most every 60 s)
   M-->>F: version (load it if it changed)
+  F-->>S: window, horizon, step, inputs
+  S->>DB: last complete window (valid_measurements, averaged per step)
+  S->>F: POST /forecast {station, target, horizon, times, inputs}
   F-->>S: {model, version, values}
   S->>DB: INSERT <id>.forecasts
 ```
@@ -82,10 +84,13 @@ sequenceDiagram
 - The forecaster runs in **the project's image**, which holds the code and dependencies but never the model. A
   project with extra packages builds it `FROM ghcr.io/multirh/mrh-services-forecaster` and adds them; a project
   without extra packages uses the generic image. This keeps one project's ML libraries out of the platform.
-- The model receives a pandas DataFrame (one row per step, oldest first, one column per input) and returns
-  `horizon` numbers. Everything else a model needs (scaler, features, sequence lengths) is bundled in its pyfunc.
+- The model's window settings (features, input and output length, step) are in its MLflow metadata
+  `forecaster_spec`, so a promoted model may change them. The model receives either aq_forecasting's request
+  records (`model_input: records`) or a DataFrame (`frame`); scaler and feature engineering are in its pyfunc.
+- Readings are stored raw; ranges from the manifest are applied on read in `<id>.valid_measurements`.
 - Stations without a full window, or with gaps, are skipped; a failing station or target does not stop the others.
-- `<id>.forecasts(issued_at, station, target, horizon_ts, value, model_name, model_version)`: every forecast says
+- `<id>.forecasts(issued_at, station, target, horizon, window_end, horizon_ts, value, model_name,
+  model_version)`: every forecast says
   which model version made it.
 
 ## Models

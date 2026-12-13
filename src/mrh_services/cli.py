@@ -81,14 +81,14 @@ def _schedule(_args: argparse.Namespace) -> int:  # pragma: no cover - runs unti
 def _forecast_once(args: argparse.Namespace) -> int:
     from datetime import UTC, datetime
 
-    from mrh_services.forecasting.scheduler import PostgresStore, http_post, run_project
+    from mrh_services.forecasting.scheduler import PostgresStore, http_info, http_post, run_project
 
     settings, projects = _forecast_settings()
     project = projects.get(args.project)
     if project is None or project.forecaster is None:
         print(f"error: project '{args.project}' does not exist or has no forecaster", file=sys.stderr)
         return 2
-    result = run_project(project, PostgresStore(settings.database_url), http_post, datetime.now(UTC))
+    result = run_project(project, PostgresStore(settings.database_url), http_post, http_info, datetime.now(UTC))
     print(f"forecast: {result.forecast}, skipped: {result.skipped}, failed: {result.failed}")
     return 1 if result.failed else 0
 

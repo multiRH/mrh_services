@@ -42,6 +42,8 @@ def forecaster_service(project: Project) -> dict[str, Any]:
                 "FORECASTER_PROJECT": project.id,
                 "MODEL_TEMPLATE": spec.model,
                 "MODEL_ALIAS": spec.alias,
+                "MODEL_INPUT": spec.model_input,
+                "MODEL_OUTPUT_FIELD": spec.output_field or "",
                 "MLFLOW_TRACKING_URI": "http://mlflow:5000",
             },
             "depends_on": {"mlflow": {"condition": "service_healthy"}},

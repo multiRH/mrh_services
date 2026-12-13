@@ -27,7 +27,8 @@ VPS** (4 vCPU, 6 GB RAM, 400 GB on a single SSD, KVM, Ubuntu 24.04).
     pandas). It keeps `uv` so project images can add packages.
 
   The modules:
-  - `projects/manifest.py` holds the `Project` pydantic model. The project id becomes the schema name, the MQTT
+  - `projects/manifest.py` holds the `Project` pydantic model; a measurement is `KEY: column` or
+    `KEY: {column, unit, min, max}` (`Quantity`). The project id becomes the schema name, the MQTT
     topic prefix and the Grafana folder, which is why it is restricted to `^[a-z][a-z0-9_]{1,30}$` and reserved
     names are refused.
   - `db/schema.py` contains `migrate`, which runs at **every start** and is additive and idempotent: it creates the
@@ -89,7 +90,14 @@ VPS** (4 vCPU, 6 GB RAM, 400 GB on a single SSD, KVM, Ubuntu 24.04).
     omitted in the manifest). The image holds no model.
   - The forecaster loads `models:/<name>/<version>` for the version `@champion` points to, over
     `http://mlflow:5000`.
-  - The pyfunc gets a DataFrame (index: step times, oldest first; columns: inputs) and returns `horizon` numbers.
+  - Model I/O follows aq_forecasting's contract (`registry/schemas.py` there): `model_input: records` sends
+    `[{station, measurements: [{timestamp: datetime, TEM: …}]}]` and reads `output_field` (e.g. `co2_ppm`) from
+    the one response; `frame` sends a DataFrame. Names are **payload keys**, not columns.
+  - Window, horizon, step and inputs come from the model's MLflow metadata `forecaster_spec` via
+    `GET /model-info`; the manifest's values are only fallbacks. Windows must be gap-free and end at the last
+    complete step (`time_bucket` origin 2000-01-03).
+  - Readings are stored raw; manifest `min`/`max` apply on read in the view `<id>.valid_measurements` (recreated
+    by `migrate`). The `forecaster` role reads only that view.
   - The platform scheduler, not the project image, touches the database. The forecast API (3b) only reads it.
   - `project.yaml` pins the image tag; code changes arrive as a reviewed tag bump.
   - Not built yet: checking the model's pinned package version against the image.

@@ -35,8 +35,8 @@ docker compose exec scheduler mrh-services forecast-once aq   # one round now (e
 docker compose logs -f forecaster-aq                      # model loads ("loading aq-co2-PGB version 7")
 ```
 
-A station is skipped while it has fewer than `window` steps or gaps; a missing model (no `champion` yet) shows as
-a 404 from the forecaster in the scheduler log.
+A station is skipped (logged with the reason) while its window misses a step or a value (missing or out of
+range), or while it has no model at `champion` yet. The dashboard panel "Forecast delayed" lists such stations.
 
 ## MLflow logins
 

@@ -120,25 +120,12 @@ grafana=(-u "$GRAFANA_ADMIN_USER:$GRAFANA_ADMIN_PASSWORD")
 [[ $(https dashboard /api/dashboards/uid/aq-overview "${grafana[@]}") == 200 ]] || fail "aq dashboard missing"
 ok "Grafana, the platform data source and the aq dashboard"
 
-# 4. Forecasting (CI-only project "smoke", generic forecaster image)
+# 4. Forecasting (CI-only project "smoke", generic forecaster image), served like aq_forecasting models:
+#    records in and out, window settings from the model's metadata "forecaster_spec" (3 steps of 1 minute, 4 out).
 if [[ -f projects/smoke/project.yaml ]]; then
     scripts/add-station.sh smoke "$station" "$password" >/dev/null
-    sleep 1
-    for minutes_ago in 3 2 1; do
-        ts=$(date -u -d "-$minutes_ago minutes" +%Y-%m-%dT%H:%M:00Z)
-        co2=$((400 + (3 - minutes_ago) * 10))   # 400, 410, 420
-        docker compose exec -T mosquitto mosquitto_pub -h 127.0.0.1 -p 8883 --cafile "$mqtt_ca" --insecure \
-            -u "smoke.$station" -P "$password" -q 1 -t "smoke/$station/measurements" \
-            -m "{\"ts\": \"$ts\", \"CO2\": $co2, \"TEM\": 20}"
-    done
-    for _ in $(seq 1 15); do
-        [[ $(psql_platform "SELECT count(*) FROM smoke.measurements WHERE station = '$station'") == 3 ]] && break
-        sleep 2
-    done
-    [[ $(psql_platform "SELECT count(*) FROM smoke.measurements WHERE station = '$station'") == 3 ]] \
-        || fail "smoke measurements not stored"
 
-    # A model per station at @champion: returns last CO2 + 1, + 2, ... (model from code: no pickling).
+    # A model per station at @champion: returns last CO2 + 1 ... + 4 (model from code: no pickling).
     model_dir=$(mktemp -d)
     cat > "$model_dir/model.py" <<'PY'
 import mlflow
@@ -147,8 +134,11 @@ from mlflow.models import set_model
 
 class LastPlusStep(mlflow.pyfunc.PythonModel):
     def predict(self, context, model_input, params=None):
-        last = float(model_input["co2"].iloc[-1])
-        return [last + step for step in range(1, 5)]
+        out = []
+        for request in model_input:
+            last = request["measurements"][-1]["CO2"]
+            out.append({"station": request["station"], "co2_ppm": [last + step for step in range(1, 5)]})
+        return out
 
 
 set_model(LastPlusStep())
@@ -160,17 +150,48 @@ import mlflow
 from mlflow import MlflowClient
 
 name = os.environ["MODEL"]
+spec = {"features": ["CO2", "TEM"], "target": "CO2", "input_sequence_length": 3, "output_sequence_length": 4,
+        "freq": "1min"}
 mlflow.set_experiment("smoke-test-forecast")
 with mlflow.start_run():
-    info = mlflow.pyfunc.log_model(name="model", python_model="/models/model.py", registered_model_name=name)
+    info = mlflow.pyfunc.log_model(name="model", python_model="/models/model.py", registered_model_name=name,
+                                   metadata={"forecaster_spec": spec})
 MlflowClient().set_registered_model_alias(name, "champion", info.registered_model_version)
 print(f"registered {name} v{info.registered_model_version} at champion")
 PY
+
+    # Readings for the minutes base-3 .. base (CO2 400, 410, 420, 430), plus an out-of-range CO2 (-5) and a
+    # null TEM: both are stored raw and read as NULL in smoke.valid_measurements, so the averages ignore them.
+    base=$(( $(date -u +%s) / 60 * 60 ))
+    publish() { # publish SECONDS_FROM_BASE JSON_FIELDS
+        local ts
+        ts=$(date -u -d "@$((base + $1))" +%Y-%m-%dT%H:%M:%SZ)
+        docker compose exec -T mosquitto mosquitto_pub -h 127.0.0.1 -p 8883 --cafile "$mqtt_ca" --insecure \
+            -u "smoke.$station" -P "$password" -q 1 -t "smoke/$station/measurements" -m "{\"ts\": \"$ts\", $2}"
+    }
+    for minute in 0 1 2 3; do
+        publish $(( (minute - 3) * 60 )) "\"CO2\": $((400 + minute * 10)), \"TEM\": 20"
+    done
+    publish -90 '"CO2": -5, "TEM": null'
+    for _ in $(seq 1 15); do
+        [[ $(psql_platform "SELECT count(*) FROM smoke.measurements WHERE station = '$station'") == 5 ]] && break
+        sleep 2
+    done
+    [[ $(psql_platform "SELECT count(*) FROM smoke.measurements WHERE station = '$station'") == 5 ]] \
+        || fail "smoke measurements not stored"
+    [[ $(psql_platform "SELECT count(*) FROM smoke.valid_measurements
+                        WHERE station = '$station' AND co2 IS NULL AND tem IS NULL") == 1 ]] \
+        || fail "out-of-range value not NULL in smoke.valid_measurements"
+    ok "raw readings stored; out-of-range and null values are NULL in smoke.valid_measurements"
+
     docker compose exec -T scheduler mrh-services forecast-once smoke || fail "forecast-once smoke failed"
-    values=$(psql_platform "SELECT string_agg(value::text, ',' ORDER BY horizon_ts) FROM smoke.forecasts
-                            WHERE station = '$station' AND target = 'co2'")
-    [[ $values == "421,422,423,424" ]] || fail "unexpected forecasts: '$values' (expected 421,422,423,424)"
-    ok "scheduler -> forecaster -> MLflow @champion -> smoke.forecasts"
+    # The window ends with the last complete minute: base-1 (CO2 420), or base if the minute has turned since.
+    values=$(psql_platform "SELECT string_agg(value::text || '@' || horizon, ',' ORDER BY horizon)
+                            FROM smoke.forecasts WHERE station = '$station' AND target = 'co2'
+                            AND horizon_ts = window_end + horizon * INTERVAL '1 minute'")
+    [[ $values == "421@1,422@2,423@3,424@4" || $values == "431@1,432@2,433@3,434@4" ]] \
+        || fail "unexpected forecasts: '$values' (expected 421..424 or 431..434 at horizons 1..4)"
+    ok "scheduler -> forecaster (records, forecaster_spec) -> MLflow @champion -> smoke.forecasts"
 
     mlflow_python -e MODEL="smoke-co2-$station" >/dev/null <<'PY'
 import os

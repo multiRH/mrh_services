@@ -2,7 +2,16 @@
 
 Runs in the forecaster image (`mrh-services-forecaster`, extra `forecaster`), or in a project image built
 `FROM` it with the project's own packages added. Settings come from the environment (set by the generated
-`compose.projects.yaml`): `FORECASTER_PROJECT`, `MODEL_TEMPLATE`, `MODEL_ALIAS`, `MLFLOW_TRACKING_URI`.
+`compose.projects.yaml`): `FORECASTER_PROJECT`, `MODEL_TEMPLATE`, `MODEL_ALIAS`, `MODEL_INPUT`,
+`MODEL_OUTPUT_FIELD`, `MLFLOW_TRACKING_URI`.
+
+Model input (`MODEL_INPUT`):
+
+- `records`: `[{"station": ..., "measurements": [{"timestamp": datetime, "<key>": value, ...}, ...]}]`, oldest
+  first; the model returns a list with one response (mapping or pydantic object) whose `MODEL_OUTPUT_FIELD`
+  holds the values. This is the aq_forecasting `ForecastRequest` / `ForecastResponse`.
+- `frame`: a pandas DataFrame (index: step times, oldest first; columns: payload keys); the model returns the
+  values (list, array, Series or one-column DataFrame).
 
 Promotion needs no redeploy: the alias is re-resolved at most every `ALIAS_TTL_SECONDS`, and a new version is
 loaded (by version number, so a request never mixes two versions) when the alias moves.
@@ -24,9 +33,11 @@ from pydantic import ValidationError
 
 from mrh_services.forecasting.contract import (
     FORECASTER_PORT,
+    SPEC_METADATA_KEY,
     ForecastRequest,
     ForecastResponse,
     ModelInfo,
+    ModelSpec,
 )
 
 log = logging.getLogger(__name__)
@@ -82,31 +93,72 @@ class ModelCache:
 class Forecaster:
     """Turns a request into a forecast with the station's model; independent of HTTP and MLflow."""
 
-    def __init__(self, project: str, model_template: str, alias: str, cache: ModelCache) -> None:
+    def __init__(
+        self,
+        project: str,
+        model_template: str,
+        alias: str,
+        cache: ModelCache,
+        model_input: str = "frame",
+        output_field: str | None = None,
+    ) -> None:
+        if model_input not in ("records", "frame"):
+            raise ValueError(f"model input must be 'records' or 'frame', got '{model_input}'")
+        if model_input == "records" and not output_field:
+            raise ValueError("model input 'records' needs an output field")
         self.project = project
         self.model_template = model_template
         self.alias = alias
         self.cache = cache
+        self.model_input = model_input
+        self.output_field = output_field
 
     def model_name(self, target: str, station: str) -> str:
         return self.model_template.format(project=self.project, target=target, station=station)
 
     def info(self, target: str, station: str) -> ModelInfo:
         name = self.model_name(target, station)
-        _, version = self.cache.get(name, self.alias)
-        return ModelInfo(model=name, alias=self.alias, version=version)
+        model, version = self.cache.get(name, self.alias)
+        return ModelInfo(model=name, alias=self.alias, version=version, spec=model_spec(model))
 
     def forecast(self, request: ForecastRequest) -> ForecastResponse:
-        import pandas as pd
-
         name = self.model_name(request.target, request.station)
         model, version = self.cache.get(name, self.alias)
-        frame = pd.DataFrame(request.inputs, index=pd.DatetimeIndex(request.times, name="time"))
-        raw = model.predict(frame)
-        values = [float(v) for v in pd.Series(_flatten(raw)).tolist()]
+        if self.model_input == "records":
+            values = self._predict_records(model, request)
+        else:
+            values = self._predict_frame(model, request)
         if len(values) != request.horizon:
             raise ValueError(f"model {name} v{version} returned {len(values)} values, expected {request.horizon}")
         return ForecastResponse(model=name, version=version, values=values)
+
+    def _predict_frame(self, model: Any, request: ForecastRequest) -> list[float]:
+        import pandas as pd
+
+        frame = pd.DataFrame(request.inputs, index=pd.DatetimeIndex(request.times, name="time"))
+        return [float(v) for v in _flatten(model.predict(frame))]
+
+    def _predict_records(self, model: Any, request: ForecastRequest) -> list[float]:
+        measurements = [
+            {"timestamp": time, **{key: values[i] for key, values in request.inputs.items()}}
+            for i, time in enumerate(request.times)
+        ]
+        output = model.predict([{"station": request.station, "measurements": measurements}])
+        if not isinstance(output, list | tuple) or len(output) != 1:
+            raise ValueError(f"model returned {type(output).__name__}, expected a list with one response")
+        response = output[0]
+        if hasattr(response, "model_dump"):
+            response = response.model_dump()
+        if not isinstance(response, dict) or self.output_field not in response:
+            raise ValueError(f"model response has no field '{self.output_field}'")
+        return [float(v) for v in response[self.output_field]]
+
+
+def model_spec(model: Any) -> ModelSpec | None:
+    """The model's window settings from its MLflow metadata `forecaster_spec`, if it has them."""
+    metadata = getattr(getattr(model, "metadata", None), "metadata", None) or {}
+    spec = metadata.get(SPEC_METADATA_KEY)
+    return ModelSpec.from_metadata(spec) if spec else None
 
 
 def _flatten(raw: Any) -> list[Any]:
@@ -204,6 +256,8 @@ def main() -> None:  # pragma: no cover - started in the forecaster container
         model_template=os.environ["MODEL_TEMPLATE"],
         alias=os.environ.get("MODEL_ALIAS", "champion"),
         cache=ModelCache(MlflowRegistry()),
+        model_input=os.environ.get("MODEL_INPUT", "frame"),
+        output_field=os.environ.get("MODEL_OUTPUT_FIELD") or None,
     )
     server = serve(forecaster)
     log.info("forecaster for %s on port %s", forecaster.project, FORECASTER_PORT)

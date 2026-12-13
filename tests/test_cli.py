@@ -87,7 +87,7 @@ def test_forecast_once(monkeypatch, write_manifest, capsys):
             "id": "aq",
             "title": "x",
             "measurements": {"CO2": "co2"},
-            "forecaster": {"targets": ["co2"], "frequency_minutes": 5, "window": 3, "horizon": 2},
+            "forecaster": {"targets": ["co2"]},
         },
     )
     monkeypatch.setenv("DATABASE_URL", "postgresql://test")

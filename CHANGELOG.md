@@ -15,8 +15,15 @@ one section per pull request, newest first.
 - Scheduler service: every `interval_minutes`, reads the last window per station, calls the project's forecaster
   and writes the forecasts; `mrh-services forecast-once <project>` for one round now.
 - `compose.projects.yaml` generated from the manifests (`mrh-services render-compose`), checked in pre-commit.
-- Smoke test of the whole forecasting chain in CI (CI-only project `tests/smoke/project.yaml`); forecast panel on
-  the `aq` dashboard.
+- Smoke test of the whole forecasting chain in CI (CI-only project `tests/smoke/project.yaml`), served like the
+  aq_forecasting models.
+- Aligned with the aq_forecasting data contract: measurements with unit and valid range in the manifest, the view
+  `<project>.valid_measurements` (ranges checked on read, readings stored raw), model I/O as `records`
+  (`ForecastRequest` / `ForecastResponse`) or `frame`, window settings read from the model's `forecaster_spec`
+  metadata, and `horizon` / `window_end` in `<project>.forecasts`.
+- `aq` dashboard: forecast vs measured in 15-minute steps with a 1000 ppm line, accuracy per horizon, model in
+  use and delayed forecasts; measurement panels show valid readings only.
+- README badges.
 
 **LLM usage:** none (no application LLM calls). Coding-assistant tokens (Claude Code) are not included.
 

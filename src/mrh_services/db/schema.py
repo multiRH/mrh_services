@@ -2,10 +2,13 @@
 
 Changes are additive and idempotent, so `migrate` runs at every start of the stack:
 
-- `CREATE SCHEMA` / `CREATE TABLE ... IF NOT EXISTS`, new measurement columns with `ADD COLUMN IF NOT EXISTS`;
+- `CREATE SCHEMA` / `CREATE TABLE ... IF NOT EXISTS`, new measurement columns with `ADD COLUMN IF NOT EXISTS`,
+  each with its unit and valid range as the column comment;
 - the hypertable, its compression and the optional retention policy;
+- the view `<id>.valid_measurements`: the raw readings with values outside the manifest's `min`/`max` as NULL
+  (ranges are checked on read, not on insert); recreated at every start, it holds no data;
 - `<id>.forecasts`, written by the platform scheduler (one row per station, target, issue time and step);
-- grants: `ingest` inserts measurements, `forecaster` reads measurements and writes forecasts, `grafana_ro` reads.
+- grants: `ingest` inserts measurements, `forecaster` reads the view and writes forecasts, `grafana_ro` reads.
 
 Columns are never dropped or renamed here: a removed measurement stays in the table. Changing the compression
 interval of an existing project needs a manual `remove_compression_policy` first.
@@ -16,7 +19,7 @@ import logging
 import psycopg
 from psycopg import sql
 
-from mrh_services.projects.manifest import Project
+from mrh_services.projects.manifest import Project, Quantity
 
 log = logging.getLogger(__name__)
 
@@ -34,6 +37,31 @@ def _regclass(project: Project) -> sql.Literal:
     return sql.Literal(f"{project.id}.measurements")
 
 
+def valid_expression(quantity: Quantity) -> sql.Composable:
+    """The column, or NULL when its value is outside the quantity's range."""
+    column = sql.Identifier(quantity.column)
+    checks = []
+    if quantity.min is not None:
+        checks.append(sql.SQL("{} >= {}").format(column, sql.Literal(quantity.min)))
+    if quantity.max is not None:
+        checks.append(sql.SQL("{} <= {}").format(column, sql.Literal(quantity.max)))
+    if not checks:
+        return column
+    return sql.SQL("CASE WHEN {} THEN {} END").format(sql.SQL(" AND ").join(checks), column)
+
+
+def column_comment(quantity: Quantity, key: str) -> str:
+    """Comment of a measurement column: payload key, unit and valid range."""
+    parts = [f"payload key {key}"]
+    if quantity.unit:
+        parts.append(f"unit {quantity.unit}")
+    if quantity.min is not None or quantity.max is not None:
+        low = "" if quantity.min is None else f"{quantity.min:g}"
+        high = "" if quantity.max is None else f"{quantity.max:g}"
+        parts.append(f"valid {low}..{high}")
+    return "; ".join(parts)
+
+
 def schema_statements(project: Project) -> list[sql.Composable]:
     """Statements that create or update the schema of one project, in order (except compression)."""
     schema = sql.Identifier(project.id)
@@ -46,10 +74,12 @@ def schema_statements(project: Project) -> list[sql.Composable]:
             "time timestamptz NOT NULL, station text NOT NULL, PRIMARY KEY (station, time))"
         ).format(table),
     ]
-    statements += [
-        sql.SQL("ALTER TABLE {} ADD COLUMN IF NOT EXISTS {} double precision").format(table, sql.Identifier(column))
-        for column in project.measurements.values()
-    ]
+    for key, quantity in project.measurements.items():
+        column = sql.Identifier(quantity.column)
+        statements += [
+            sql.SQL("ALTER TABLE {} ADD COLUMN IF NOT EXISTS {} double precision").format(table, column),
+            sql.SQL("COMMENT ON COLUMN {}.{} IS {}").format(table, column, sql.Literal(column_comment(quantity, key))),
+        ]
     statements.append(
         sql.SQL("SELECT create_hypertable({}, by_range('time', INTERVAL '7 days'), if_not_exists => TRUE)").format(
             regclass
@@ -63,20 +93,27 @@ def schema_statements(project: Project) -> list[sql.Composable]:
                 regclass, sql.Literal(f"{project.retention_days} days")
             )
         )
+    valid = sql.SQL("{}.valid_measurements").format(schema)
+    columns = sql.SQL(", ").join(
+        sql.SQL("{} AS {}").format(valid_expression(q), sql.Identifier(q.column)) for q in project.measurements.values()
+    )
     forecasts = sql.SQL("{}.forecasts").format(schema)
     statements += [
+        sql.SQL("DROP VIEW IF EXISTS {}").format(valid),
+        sql.SQL("CREATE VIEW {} AS SELECT time, station, {} FROM {}").format(valid, columns, table),
         sql.SQL(
             "CREATE TABLE IF NOT EXISTS {} ("
             "issued_at timestamptz NOT NULL, station text NOT NULL, target text NOT NULL, "
+            "horizon smallint NOT NULL, window_end timestamptz NOT NULL, "
             "horizon_ts timestamptz NOT NULL, value double precision NOT NULL, "
             "model_name text NOT NULL, model_version text NOT NULL, "
-            "PRIMARY KEY (station, target, issued_at, horizon_ts))"
+            "PRIMARY KEY (station, target, issued_at, horizon))"
         ).format(forecasts),
         sql.SQL("GRANT USAGE ON SCHEMA {} TO {}, {}, {}").format(
             schema, sql.Identifier(INGEST_ROLE), sql.Identifier(FORECASTER_ROLE), sql.Identifier(DASHBOARD_ROLE)
         ),
         sql.SQL("GRANT SELECT, INSERT ON {} TO {}").format(table, sql.Identifier(INGEST_ROLE)),
-        sql.SQL("GRANT SELECT ON {} TO {}").format(table, sql.Identifier(FORECASTER_ROLE)),
+        sql.SQL("GRANT SELECT ON {} TO {}").format(valid, sql.Identifier(FORECASTER_ROLE)),
         sql.SQL("GRANT SELECT, INSERT ON {} TO {}").format(forecasts, sql.Identifier(FORECASTER_ROLE)),
         sql.SQL("GRANT SELECT ON ALL TABLES IN SCHEMA {} TO {}").format(schema, sql.Identifier(DASHBOARD_ROLE)),
         sql.SQL("ALTER DEFAULT PRIVILEGES IN SCHEMA {} GRANT SELECT ON TABLES TO {}").format(
