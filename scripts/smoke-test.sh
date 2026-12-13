@@ -30,6 +30,7 @@ curl_tls=()
 mqtt_ca=/etc/ssl/certs/ca-certificates.crt
 if [[ ${CERT_ISSUER:-} == local ]]; then
     docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt ./local-ca.crt >/dev/null
+    chmod 644 ./local-ca.crt   # a public CA certificate; containers read it as another user
     curl_tls=(--cacert ./local-ca.crt)
     mqtt_ca=/caddy/caddy/pki/authorities/local/root.crt
 fi
@@ -72,11 +73,15 @@ ok "MQTT ACL blocks other stations' topics"
 ok "MLflow requires a login"
 
 ca_mount=()
-[[ ${CERT_ISSUER:-} == local ]] && ca_mount=(-v "$PWD/local-ca.crt:/tmp/ca.crt:ro" -e REQUESTS_CA_BUNDLE=/tmp/ca.crt)
-docker run --rm "${ca_mount[@]}" --add-host "mlflow.$DOMAIN:host-gateway" \
-    -e MLFLOW_TRACKING_URI="https://mlflow.$DOMAIN" \
-    -e MLFLOW_TRACKING_USERNAME="$MLFLOW_USER" -e MLFLOW_TRACKING_PASSWORD="$MLFLOW_PASSWORD" \
-    -e MODEL="$model" mrh/mlflow:3.18.0 python - <<'PY'
+[[ ${CERT_ISSUER:-} == local ]] && ca_mount=(-v "$PWD/local-ca.crt:/etc/mrh/ca.crt:ro" -e REQUESTS_CA_BUNDLE=/etc/mrh/ca.crt)
+mlflow_python() { # mlflow_python [docker run args...] < script.py: Python in the MLflow image, through Caddy
+    # -i matters: without it docker passes no stdin and python runs an empty script (and "succeeds").
+    docker run --rm -i "${ca_mount[@]}" --add-host "mlflow.$DOMAIN:host-gateway" \
+        -e MLFLOW_TRACKING_URI="https://mlflow.$DOMAIN" \
+        -e MLFLOW_TRACKING_USERNAME="$MLFLOW_USER" -e MLFLOW_TRACKING_PASSWORD="$MLFLOW_PASSWORD" \
+        "$@" mrh/mlflow:3.18.0 python -
+}
+mlflow_python -e MODEL="$model" <<'PY'
 import os
 import mlflow
 from mlflow.tracking import MlflowClient
