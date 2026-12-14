@@ -2,7 +2,13 @@
 
 from contextlib import contextmanager
 
-from mrh_services.db.schema import column_comment, compression_statements, migrate, schema_statements
+from mrh_services.db.schema import (
+    column_comment,
+    compression_statements,
+    migrate,
+    platform_statements,
+    schema_statements,
+)
 from mrh_services.projects.manifest import Project, Quantity
 
 
@@ -20,6 +26,8 @@ def test_schema_statements(project):
     assert 'GRANT SELECT, INSERT ON "aq".measurements TO "ingest"' in sql
     assert 'GRANT SELECT ON "aq".valid_measurements TO "forecaster"' in sql
     assert 'GRANT SELECT ON "aq".measurements TO "forecaster"' not in sql  # the view only
+    assert 'GRANT SELECT ON "aq".valid_measurements, "aq".forecasts TO "api"' in sql
+    assert 'GRANT USAGE ON SCHEMA "aq" TO "ingest", "forecaster", "api", "grafana_ro"' in sql
     assert any('TO "grafana_ro"' in s for s in sql)
     forecasts = next(s for s in sql if "forecasts (" in s)
     assert "horizon smallint NOT NULL, window_end timestamptz NOT NULL" in forecasts
@@ -105,9 +113,16 @@ class FakeConnection:
 def test_migrate_enables_compression_once(project):
     fresh = FakeConnection(compression_enabled=False)
     migrate(fresh, {"aq": project})
-    assert fresh.transactions == 1
+    assert fresh.transactions == 2  # platform tables, then the project
+    assert fresh.log[0] == "CREATE SCHEMA IF NOT EXISTS platform"
     assert any("add_compression_policy" in s for s in fresh.log)
 
     existing = FakeConnection(compression_enabled=True)
     migrate(existing, {"aq": project})
     assert not any("add_compression_policy" in s for s in existing.log)
+
+
+def test_platform_statements():
+    sql = render(platform_statements())
+    assert "key_hash text NOT NULL UNIQUE" in sql[1]
+    assert 'GRANT SELECT ON platform.api_keys TO "api"' in sql

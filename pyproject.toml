@@ -9,10 +9,12 @@ authors = [
 ]
 requires-python = ">=3.12"
 dependencies = [
+    "fastapi>=0.120",
     "paho-mqtt>=2.1",
     "psycopg[binary]>=3.2",
     "pydantic>=2.10",
     "pyyaml>=6.0",
+    "uvicorn>=0.38",
 ]
 
 [project.scripts]
@@ -30,6 +32,7 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "httpx2>=2.18.1",
     "pandas>=2.2",
     "pre-commit>=4.7.0",
     "pytest>=9.2.0",

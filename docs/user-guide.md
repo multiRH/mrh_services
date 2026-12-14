@@ -39,6 +39,21 @@ example `aq.PGB`) and a **password**. Enter these settings in the station's MQTT
 `ts` is the time of the reading in UTC (the `Z` at the end). Within a minute, the station appears in the
 dashboard's station list.
 
+## Get forecasts in your own program (API)
+
+1. Ask the administrator for an **API key** for your project. Keep it secret, like a password.
+2. Request `https://api.<DOMAIN>/v1/<project>/forecast` with the key in the header `X-API-Key`, for example:
+
+    ```bash
+    curl -H "X-API-Key: <your key>" "https://api.<DOMAIN>/v1/aq/forecast?station=UTEC"
+    ```
+
+3. The answer lists, per station, the forecast values for the next steps (for aq: CO2 in ppm, every 15
+   minutes), when they were made, and which model version made them. All endpoints: `https://api.<DOMAIN>/docs`
+   and the [Forecast API](api.md) page.
+
+Too many requests (more than about one per second) are refused for a moment (`429`); wait and try again.
+
 ## Publish a trained model (developers)
 
 Models are trained on your own computer. Only a model meant to be served goes to the platform:

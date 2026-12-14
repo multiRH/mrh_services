@@ -34,6 +34,7 @@ chmod 644 secrets/mlflow-users   # read by caddy inside its container; the hashe
     echo "INGEST_DB_PASSWORD=$(secret)"
     echo "GRAFANA_DB_PASSWORD=$(secret)"
     echo "FORECASTER_DB_PASSWORD=$(secret)"
+    echo "API_DB_PASSWORD=$(secret)"
     echo "MQTT_INGEST_PASSWORD=$(secret)"
     echo "MLFLOW_USER=mlflow"
     echo "MLFLOW_PASSWORD=$mlflow_password"

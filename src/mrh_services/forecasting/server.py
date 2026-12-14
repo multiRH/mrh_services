@@ -231,14 +231,16 @@ def make_handler(forecaster: Forecaster) -> type[BaseHTTPRequestHandler]:
                 self._send(HTTPStatus.NOT_FOUND, {"error": f"unknown path {url.path}"})
 
         def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > MAX_BODY_BYTES:
+                self.close_connection = True  # the unread body cannot be reused
+                self._send(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "request too large"})
+                return
+            # Read the body before any answer: closing with unread data resets the connection (seen on Windows).
+            body = self.rfile.read(length)
             if urlparse(self.path).path != "/forecast":
                 self._send(HTTPStatus.NOT_FOUND, {"error": f"unknown path {self.path}"})
                 return
-            length = int(self.headers.get("Content-Length") or 0)
-            if length > MAX_BODY_BYTES:
-                self._send(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "request too large"})
-                return
-            body = self.rfile.read(length)
             self._guard(lambda: forecaster.forecast(ForecastRequest.model_validate_json(body)).model_dump())
 
     return Handler

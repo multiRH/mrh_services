@@ -29,6 +29,13 @@ mlflow.{$DOMAIN} {
 	reverse_proxy mlflow:5000
 }
 
+# Forecast API: /v1/{project}/forecast etc., API key in the X-API-Key header (mrh-services api-key create).
+# OpenAPI documentation at /docs.
+api.{$DOMAIN} {
+	import common
+	reverse_proxy api:8000
+}
+
 # Dashboard (Grafana has its own login).
 dashboard.{$DOMAIN} {
 	import common

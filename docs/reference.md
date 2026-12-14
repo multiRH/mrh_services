@@ -6,6 +6,10 @@ Generated from the docstrings in `src/`.
 
 ::: mrh_services.forecasting.contract
 
+::: mrh_services.api.app
+
+::: mrh_services.api.keys
+
 ::: mrh_services.forecasting.scheduler
 
 ::: mrh_services.forecasting.server

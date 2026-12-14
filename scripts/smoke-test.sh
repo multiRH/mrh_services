@@ -2,7 +2,8 @@
 # End-to-end check of a running stack (local or cloud), from the repo folder:
 #   docker compose up -d --build --wait && scripts/smoke-test.sh
 # MQTTS -> ingestion -> TimescaleDB for project "aq", the MQTT ACL, invalid payloads, MLflow auth + run +
-# registry + alias through Caddy, and Grafana with its data source. Test data is removed at the end.
+# registry + alias through Caddy, Grafana with its data source, and the forecast API (keys, scopes). Test data and
+# keys are removed at the end.
 # With the CI-only project projects/smoke (see tests/smoke/project.yaml) it also tests forecasting:
 # measurements -> scheduler -> generic forecaster -> MLflow model at @champion -> smoke.forecasts.
 set -euo pipefail
@@ -23,6 +24,7 @@ psql_platform() { docker compose exec -T db psql -U postgres -d platform -tAc "$
 
 cleanup() {
     psql_platform "DELETE FROM $project.measurements WHERE station LIKE 'SMOKE%'" >/dev/null || true
+    psql_platform "DELETE FROM platform.api_keys WHERE name LIKE 'smoke-test-%'" >/dev/null || true
     scripts/remove-station.sh "$project" "$station" >/dev/null 2>&1 || true
     if [[ -f projects/smoke/project.yaml ]]; then
         psql_platform "DELETE FROM smoke.measurements; DELETE FROM smoke.forecasts" >/dev/null || true
@@ -44,6 +46,13 @@ https() { # https SUBDOMAIN PATH [curl args...]: status code through Caddy on th
     local host="$1.$DOMAIN" path=$2; shift 2
     curl -s -o /dev/null -w '%{http_code}' "${curl_tls[@]}" \
         --resolve "$host:443:127.0.0.1" "$@" "https://$host$path"
+}
+https_body() { # https_body SUBDOMAIN PATH [curl args...]: response body through Caddy
+    local host="$1.$DOMAIN" path=$2; shift 2
+    curl -s "${curl_tls[@]}" --resolve "$host:443:127.0.0.1" "$@" "https://$host$path"
+}
+api_key() { # api_key NAME [--project P]: create a key, print it
+    docker compose run --rm -T migrate api-key create "smoke-test-$1" "${@:2}" 2>/dev/null | tail -1
 }
 rows() { psql_platform "SELECT count(*) FROM $project.measurements WHERE $1"; }
 wait_rows() { # wait_rows WHERE EXPECTED: up to 30 s
@@ -120,7 +129,21 @@ grafana=(-u "$GRAFANA_ADMIN_USER:$GRAFANA_ADMIN_PASSWORD")
 [[ $(https dashboard /api/dashboards/uid/aq-overview "${grafana[@]}") == 200 ]] || fail "aq dashboard missing"
 ok "Grafana, the platform data source and the aq dashboard"
 
-# 4. Forecasting (CI-only project "smoke", generic forecaster image), served like aq_forecasting models:
+# 4. Forecast API behind Caddy: keys, project scope (forecasts themselves are checked in 5)
+[[ $(https api /health) == 200 ]] || fail "API health"
+[[ $(https api /v1/projects) == 401 ]] || fail "API answered without a key"
+[[ $(https api /v1/projects -H "X-API-Key: mrh_wrong") == 401 ]] || fail "API accepted a wrong key"
+aq_key=$(api_key "aq-$RANDOM" --project aq)
+[[ $aq_key == mrh_* ]] || fail "api-key create printed '$aq_key'"
+[[ $(https_body api /v1/projects -H "X-API-Key: $aq_key") == *'"id":"aq"'* ]] || fail "API projects with a key"
+[[ $(https api /v1/aq/stations -H "X-API-Key: $aq_key") == 200 ]] || fail "API stations"
+[[ $(https api /v1/aq/forecast -H "X-API-Key: $aq_key") == 404 ]] || fail "aq has no forecaster yet: expected 404"
+if [[ -f projects/smoke/project.yaml ]]; then
+    [[ $(https api /v1/smoke/forecast -H "X-API-Key: $aq_key") == 403 ]] || fail "aq key read project smoke"
+fi
+ok "forecast API: health, 401 without or with a wrong key, project scope of keys"
+
+# 5. Forecasting (CI-only project "smoke", generic forecaster image), served like aq_forecasting models:
 #    records in and out, window settings from the model's metadata "forecaster_spec" (3 steps of 1 minute, 4 out).
 if [[ -f projects/smoke/project.yaml ]]; then
     scripts/add-station.sh smoke "$station" "$password" >/dev/null
@@ -192,6 +215,18 @@ PY
     [[ $values == "421@1,422@2,423@3,424@4" || $values == "431@1,432@2,433@3,434@4" ]] \
         || fail "unexpected forecasts: '$values' (expected 421..424 or 431..434 at horizons 1..4)"
     ok "scheduler -> forecaster (records, forecaster_spec) -> MLflow @champion -> smoke.forecasts"
+
+    smoke_key=$(api_key "smoke-$RANDOM" --project smoke)
+    body=$(https_body api "/v1/smoke/forecast?station=$station" -H "X-API-Key: $smoke_key")
+    api_values=$(python3 -c '
+import json, sys
+[forecast] = json.loads(sys.argv[1])["forecasts"]
+print(",".join("%g@%d" % (step["value"], step["horizon"]) for step in forecast["steps"]))' "$body") \
+        || fail "API forecast: $body"
+    [[ $api_values == "$values" ]] || fail "API forecast '$api_values' differs from the database '$values'"
+    [[ $body == *'"unit":"ppm"'* && $body == *"\"model\":\"smoke-co2-$station\""* ]] \
+        || fail "API forecast without unit or model: $body"
+    ok "forecast API: /v1/smoke/forecast returns the stored forecast with unit and model"
 
     mlflow_python -e MODEL="smoke-co2-$station" >/dev/null <<'PY'
 import os

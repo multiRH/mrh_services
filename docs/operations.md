@@ -38,6 +38,17 @@ docker compose logs -f forecaster-aq                      # model loads ("loadin
 A station is skipped (logged with the reason) while its window misses a step or a value (missing or out of
 range), or while it has no model at `champion` yet. The dashboard panel "Forecast delayed" lists such stations.
 
+## API keys
+
+```bash
+docker compose run --rm migrate api-key create partner-utec --project aq   # prints the key once: hand it over
+docker compose run --rm migrate api-key list
+docker compose run --rm migrate api-key revoke partner-utec
+docker compose logs -f api                                                 # errors (no access log)
+```
+
+Details, endpoints and the rate limit: [Forecast API](api.md).
+
 ## MLflow logins
 
 ```bash

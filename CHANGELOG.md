@@ -5,6 +5,25 @@ one section per pull request, newest first.
 
 ## [Unreleased]
 
+### Forecast API with API keys and rate limits (PR #5, not merged yet)
+
+#### Added
+- `api` service (FastAPI, platform image) at `https://api.<DOMAIN>`: `GET /v1/projects`, `/v1/{project}/stations`
+  and `/v1/{project}/forecast` (latest forecast per station with steps, unit, model and version); OpenAPI at
+  `/docs`.
+- API keys in `platform.api_keys` (SHA-256 hashes, optional project scope), managed with
+  `mrh-services api-key create | list | revoke`; database role `api` (read-only).
+- Rate limit per key (`API_RATE_LIMIT_PER_MINUTE`, default 60; `429` with `Retry-After`) and per client IP for
+  failed key checks.
+- Smoke test of the API through Caddy: 401 without or with a wrong key, project scope, and the stored forecast.
+- Docs page "Forecast API"; user guide and README section on getting forecasts.
+
+#### Fixed
+- Generic forecaster: read the request body before answering, so an unknown path no longer resets the connection
+  (a flaky test on Windows).
+
+**LLM usage:** none (no application LLM calls). Coding-assistant tokens (Claude Code) are not included.
+
 ### Forecasting: scheduler, generic forecaster and per-project services (PR #3, not merged yet)
 
 #### Added
