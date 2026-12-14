@@ -23,6 +23,8 @@ SPEC_METADATA_KEY = "forecaster_spec"
 # `publish` and `promote` steps); other tags stay in MLflow.
 SHARED_TAG_PREFIXES = ("promotion_", "promoted_", "source_")
 SHARED_TAGS = {"published_at", "git_commit", "package_version", "model_type", "data_start", "data_end"}
+# The workstation's MLflow address: meaningless on the platform, and it may name a local host or path.
+PRIVATE_TAGS = {"source_tracking_uri"}
 MAX_TAG_LENGTH = 2000
 
 
@@ -31,7 +33,7 @@ def shared_tags(tags: dict[str, str]) -> dict[str, str]:
     return {
         name: str(value)[:MAX_TAG_LENGTH]
         for name, value in sorted(tags.items())
-        if name in SHARED_TAGS or name.startswith(SHARED_TAG_PREFIXES)
+        if (name in SHARED_TAGS or name.startswith(SHARED_TAG_PREFIXES)) and name not in PRIVATE_TAGS
     }
 
 

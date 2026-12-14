@@ -126,8 +126,10 @@ def test_info_passes_shared_tags_and_refreshes_them():
     assert len(registry.loads) == 1  # tags refreshed without reloading
 
 
-def test_shared_tags_are_cut():
+def test_shared_tags_are_cut_and_private_ones_dropped():
     assert shared_tags({"promotion_mae_per_horizon": "x" * 5000})["promotion_mae_per_horizon"] == "x" * 2000
+    tags = {"source_tracking_uri": "http://127.0.0.1:5000", "source_run_id": "abc", "model_key": "aq-co2-UTEC"}
+    assert shared_tags(tags) == {"source_run_id": "abc"}
 
 
 def test_info_without_spec():
