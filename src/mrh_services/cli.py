@@ -1,5 +1,5 @@
 """Command line of the platform images: `mrh-services check | render-compose | migrate | ingest | schedule |
-forecast-once | forecaster`."""
+forecast-once | forecaster | api | api-key`."""
 
 import argparse
 import logging
@@ -100,6 +100,47 @@ def _forecaster(_args: argparse.Namespace) -> int:  # pragma: no cover - started
     return 0
 
 
+def _api(_args: argparse.Namespace) -> int:  # pragma: no cover - runs until stopped
+    from mrh_services.api.app import main as serve
+
+    serve()
+    return 0
+
+
+def _api_key(args: argparse.Namespace) -> int:
+    import psycopg
+
+    from mrh_services.api.keys import create_key, list_keys, revoke_key
+
+    settings = Settings.from_env()
+    with psycopg.connect(settings.database_url, autocommit=True) as conn:
+        if args.action == "create":
+            projects = load_projects(settings.projects_dir)
+            unknown = sorted(set(args.project or ()) - set(projects))
+            if unknown:
+                print(f"error: unknown projects: {', '.join(unknown)}", file=sys.stderr)
+                return 2
+            try:
+                key = create_key(conn, args.name, args.project)
+            except ValueError as error:
+                print(f"error: {error}", file=sys.stderr)
+                return 2
+            scope = ", ".join(args.project) if args.project else "all projects"
+            print(f"key '{args.name}' ({scope}); shown only now, store it safely:", file=sys.stderr)
+            print(key)
+        elif args.action == "list":
+            for record in list_keys(conn):
+                scope = ", ".join(record.projects) if record.projects else "all projects"
+                state = f"revoked {record.revoked_at:%Y-%m-%d}" if record.revoked_at else "active"
+                print(f"{record.name}\t{scope}\tcreated {record.created_at:%Y-%m-%d}\t{state}")
+        elif not revoke_key(conn, args.name):
+            print(f"error: no active key named '{args.name}'", file=sys.stderr)
+            return 1
+        else:
+            print(f"revoked '{args.name}' (stops working within a minute)")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="mrh-services", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -119,6 +160,16 @@ def build_parser() -> argparse.ArgumentParser:
     commands.add_parser("forecaster", help="serve MLflow models over HTTP (forecaster image)").set_defaults(
         func=_forecaster
     )
+    commands.add_parser("api", help="serve the forecast API").set_defaults(func=_api)
+    api_key = commands.add_parser("api-key", help="create, list or revoke API keys (as platform_admin)")
+    api_key.set_defaults(func=_api_key)
+    actions = api_key.add_subparsers(dest="action", required=True)
+    create = actions.add_parser("create", help="create a key and print it once")
+    create.add_argument("name")
+    create.add_argument("--project", action="append", help="limit the key to this project (repeatable)")
+    actions.add_parser("list", help="list keys (never the keys themselves)")
+    revoke = actions.add_parser("revoke", help="revoke a key")
+    revoke.add_argument("name")
     return parser
 
 

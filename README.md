@@ -18,6 +18,7 @@ The shared platform of the multiRH projects, on **one Linux VM** (local, or a cl
 - **TimescaleDB**, one schema per project
 - **MLflow** tracking server and model registry for the models that are served
 - **Forecasting**: a scheduler and one forecaster per project (the project's image) serving the `champion` models
+- **Forecast API** (FastAPI) at `api.<DOMAIN>`: `/v1/{project}/forecast`, API keys and rate limits
 - **Grafana** dashboards, one folder per project
 - **Caddy** reverse proxy with automatic HTTPS, daily **backups**
 
@@ -34,6 +35,8 @@ Your administrator gives you the platform address `<DOMAIN>` and your login. Det
    `{"ts": "2026-12-08T12:00:00Z", "TEM": 21.4, "HUM": 41.0, "VOC": 102, "CO2": 612}`.
 3. **Stale station** on the dashboard: nothing arrived for 30 minutes; check its power and network.
 4. **Models**: `https://mlflow.<DOMAIN>`; the version with the alias **champion** makes the forecasts.
+5. **Forecasts in your program**: `curl -H "X-API-Key: <key>" https://api.<DOMAIN>/v1/aq/forecast` with a key
+   from the administrator; all endpoints at `https://api.<DOMAIN>/docs`.
 
 Privacy and cost: measurements stay on the platform's VM; nothing is sent to third parties. The platform makes no
 paid API calls.
@@ -45,6 +48,7 @@ scripts/init-env.sh localhost        # cloud: scripts/init-env.sh <ip-with-dashe
 docker compose up -d --build --wait
 scripts/smoke-test.sh
 scripts/add-station.sh aq PGB        # a station login
+docker compose run --rm migrate api-key create partner --project aq   # an API key (printed once)
 ```
 
 Full guide: [documentation](https://multirh.github.io/mrh_services/) (VM set-up, architecture, projects,

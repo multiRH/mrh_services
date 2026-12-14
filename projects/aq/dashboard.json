@@ -327,7 +327,7 @@
     {
       "type": "barchart",
       "title": "CO2 forecast accuracy per horizon",
-      "description": "Mean absolute error of past forecasts by steps ahead (1 step = 15 minutes); it grows with the horizon.",
+      "description": "Mean absolute error of past forecasts by steps ahead (1 step = 15 minutes), next to the persistence baseline (CO2 stays at its last measured value). The model should beat it on average; for the first steps persistence is often better (aq_forecasting issue H7).",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "platform-timescaledb"
@@ -348,7 +348,7 @@
           "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "WITH measured AS (\n  SELECT time_bucket('15 minutes', time) AS t, station, avg(co2) AS co2\n  FROM aq.valid_measurements\n  WHERE $__timeFilter(time) AND station IN ($station)\n  GROUP BY 1, 2\n)\nSELECT f.horizon * 15 || ' min' AS horizon, avg(abs(f.value - m.co2)) AS mae_ppm\nFROM aq.forecasts f\nJOIN measured m ON m.station = f.station AND m.t = f.horizon_ts\nWHERE f.target = 'co2' AND f.station IN ($station) AND $__timeFilter(f.horizon_ts)\nGROUP BY f.horizon ORDER BY f.horizon"
+          "rawSql": "WITH measured AS (\n  SELECT time_bucket('15 minutes', time) AS t, station, avg(co2) AS co2\n  FROM aq.valid_measurements\n  WHERE time >= $__timeFrom()::timestamptz - INTERVAL '1 day' AND time < $__timeTo()::timestamptz\n    AND station IN ($station)\n  GROUP BY 1, 2\n)\nSELECT f.horizon * 15 || ' min' AS horizon,\n       avg(abs(f.value - m.co2)) AS \"model\",\n       avg(abs(p.co2 - m.co2)) AS \"persistence (last value)\"\nFROM aq.forecasts f\nJOIN measured m ON m.station = f.station AND m.t = f.horizon_ts\nJOIN measured p ON p.station = f.station AND p.t = f.window_end\nWHERE f.target = 'co2' AND f.station IN ($station) AND $__timeFilter(f.horizon_ts)\nGROUP BY f.horizon ORDER BY f.horizon"
         }
       ],
       "fieldConfig": {
@@ -364,21 +364,23 @@
         "xField": "horizon",
         "showValue": "auto",
         "legend": {
-          "showLegend": false
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
         }
       }
     },
     {
       "type": "table",
       "title": "Model in use",
-      "description": "Model and version of each station's latest forecast: a promotion (new champion) shows here.",
+      "description": "The champion version serving each station, with its promotion record from aq_forecasting's promote step (MAE on held-out data vs persistence) and its origin (publish step). A promotion or rollback shows here within one forecast run.",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "platform-timescaledb"
       },
       "gridPos": {
         "h": 8,
-        "w": 8,
+        "w": 16,
         "x": 8,
         "y": 24
       },
@@ -392,7 +394,7 @@
           "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "SELECT DISTINCT ON (station) station, model_name, model_version, issued_at AS last_forecast\nFROM aq.forecasts\nWHERE target = 'co2' AND station IN ($station)\nORDER BY station, issued_at DESC"
+          "rawSql": "SELECT DISTINCT ON (station) station, model_version AS version,\n       (tags->>'promotion_mae_ppm')::numeric AS \"MAE (ppm)\",\n       (tags->>'promotion_persistence_mae_ppm')::numeric AS \"persistence MAE (ppm)\",\n       tags->>'promotion_decision' AS decision,\n       tags->>'promoted_at' AS promoted_at,\n       tags->>'source_model_version' AS \"workstation version\",\n       tags->>'git_commit' AS git_commit,\n       first_seen AS serving_since\nFROM aq.models\nWHERE target = 'co2' AND station IN ($station)\nORDER BY station, last_seen DESC"
         }
       ],
       "fieldConfig": {
@@ -411,9 +413,9 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 8,
-        "x": 16,
-        "y": 24
+        "w": 12,
+        "x": 0,
+        "y": 32
       },
       "targets": [
         {

@@ -58,6 +58,7 @@ services:
       INGEST_DB_PASSWORD: ${INGEST_DB_PASSWORD:?}
       GRAFANA_DB_PASSWORD: ${GRAFANA_DB_PASSWORD:?}
       FORECASTER_DB_PASSWORD: ${FORECASTER_DB_PASSWORD:?}
+      API_DB_PASSWORD: ${API_DB_PASSWORD:?}
       TIMESCALEDB_TELEMETRY: "off"
     volumes:
       - ./db/init:/docker-entrypoint-initdb.d:ro
@@ -162,6 +163,24 @@ services:
       - ./projects:/projects:ro
     depends_on:
       migrate: { condition: service_completed_successfully }
+
+  # Forecast API (https://api.<DOMAIN>/v1/...): reads forecasts with the read-only role `api`.
+  api:
+    <<: [*defaults, *platform-image]
+    command: ["api"]
+    mem_limit: 192m
+    environment:
+      DATABASE_URL: postgresql://api:${API_DB_PASSWORD}@db:5432/platform
+      PROJECTS_DIR: /projects
+      API_RATE_LIMIT_PER_MINUTE: ${API_RATE_LIMIT_PER_MINUTE:-60}
+    volumes:
+      - ./projects:/projects:ro
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 15s
+      retries: 6
 
   grafana:
     <<: *defaults

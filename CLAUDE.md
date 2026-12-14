@@ -13,16 +13,16 @@ VPS** (4 vCPU, 6 GB RAM, 400 GB on a single SSD, KVM, Ubuntu 24.04).
 
 1. **Done (PR #2):** the stack (Caddy, Mosquitto, TimescaleDB, MLflow, Grafana, backups), the `migrate` and
    `ingestion` services driven by the manifests, the scripts, the smoke test and the docs.
-2. **3a, this branch:** forecasting. The scheduler, the generic forecaster image and the `forecaster-<id>`
-   services generated from `project.yaml`.
-3. **3b:** the forecast API (`/v1/{project}/…`, API keys, rate limits).
+2. **Done (PR #3):** forecasting. The scheduler, the generic forecaster image and the `forecaster-<id>`
+   services generated from `project.yaml`, aligned with the aq_forecasting data contract.
+3. **3b, this branch:** the forecast API (`/v1/{project}/…`, API keys, rate limits).
 4. **After that:** image builds, `deploy.sh` and the Tailscale deploy workflow.
 
 ## Architecture (read several files to see it)
 
 - **Python package (`src/mrh_services`).** `Dockerfile` builds two images:
   - target `platform` (`ghcr.io/multirh/mrh-services`) runs `check | render-compose | migrate | ingest | schedule |
-    forecast-once` (`cli.py`);
+    forecast-once | api | api-key` (`cli.py`);
   - target `forecaster` (`ghcr.io/multirh/mrh-services-forecaster`) installs the `forecaster` extra (MLflow skinny,
     pandas). It keeps `uv` so project images can add packages.
 
@@ -49,8 +49,15 @@ VPS** (4 vCPU, 6 GB RAM, 400 GB on a single SSD, KVM, Ubuntu 24.04).
     - `compose.py` renders **`compose.projects.yaml`, a committed file**. A pre-commit hook and a test check that
       it matches the manifests, so regenerate it with `uv run mrh-services render-compose projects >
       compose.projects.yaml`. `COMPOSE_FILE` in `.env` always includes it.
+  - `api/`: the forecast API (`api` service, `api.<DOMAIN>`). `app.py` is the FastAPI app (`create_app` takes
+    the projects, a store and a `RateLimiter`, so tests use fakes); `keys.py` creates, lists and revokes keys
+    (`mrh-services api-key …`, run in the `migrate` container as `platform_admin`); keys are stored as SHA-256 in
+    `platform.api_keys` (created by `migrate`) and cached 60 s by hash, so revocation takes up to a minute;
+    `ratelimit.py` is an in-memory token bucket per key (one uvicorn process), failed key checks per client IP
+    (uvicorn trusts Caddy's `X-Forwarded-For`).
 - **Database.** `db/init/01-init.sh` runs only on an empty volume. It creates the roles (`platform_admin` owns
-  the project schemas, `ingest` inserts measurements, `forecaster` reads measurements and writes forecasts,
+  the project schemas, `ingest` inserts measurements, `forecaster` reads measurements and writes forecasts, `api`
+  reads forecasts, the valid-measurements view and key hashes,
   `grafana_ro` reads, `mlflow`). New roles in this file reach only fresh volumes; no production volume exists yet and the databases (`platform` with
   TimescaleDB, `mlflow`). The project schemas come from `migrate`, not from init scripts. Mounting `db/init`
   replaces the image's own init scripts, including timescaledb-tune, so Postgres is tuned with `-c` flags in
@@ -64,7 +71,7 @@ VPS** (4 vCPU, 6 GB RAM, 400 GB on a single SSD, KVM, Ubuntu 24.04).
   - The internal user `ingest` is recreated from `.env` at every start.
   - TLS: Caddy issues the `mqtt.` certificate. `start.sh` copies it (the directory depends on `CERT_ISSUER`), and
     a weekly timer restarts Mosquitto to load renewals.
-- **Caddy hosts:** `dashboard.`, `mlflow.` and `mqtt.` + `DOMAIN`.
+- **Caddy hosts:** `dashboard.`, `mlflow.`, `api.` and `mqtt.` + `DOMAIN`.
   - MLflow logins live in `secrets/mlflow-users`, which Caddy imports into `basic_auth`.
   - Edit that file **in place** (same inode), because it is a single-file bind mount; `add-mlflow-user.sh` does
     this.
@@ -101,7 +108,13 @@ VPS** (4 vCPU, 6 GB RAM, 400 GB on a single SSD, KVM, Ubuntu 24.04).
   - The platform scheduler, not the project image, touches the database. The forecast API (3b) only reads it.
   - `project.yaml` pins the image tag; code changes arrive as a reviewed tag bump.
   - Not built yet: checking the model's pinned package version against the image.
-- **What lives in `aq_forecasting`:** the pyfunc packaging, the lineage tags and the promotion script.
+- **What lives in `aq_forecasting`:** the pyfunc packaging, the lineage tags and the `publish` / `promote` steps
+  (PR #10 there): `publish` copies one local version to the platform MLflow as `challenger` (~1 MB); `promote`
+  compares it with `champion` (MAE vs persistence, ≥ 2 % better) and moves the alias, writing `promotion_*` tags.
+- **Tags on the platform:** the forecaster passes the version's shared tags (`SHARED_TAGS` / prefixes
+  `promotion_`, `promoted_`, `source_` in `forecasting/contract.py`) in `/model-info`; the scheduler records them
+  in `<id>.models` (served versions history); the API serves them at `/v1/{project}/models`. Other tags stay in
+  MLflow (they may hold local paths); `source_tracking_uri` (the workstation address) is dropped too.
 - **Not on the VPS:** no training (the old `trainer` profile was dropped) and no model files in git.
 
 ## Reference: `.temp/environment_infra/`
@@ -180,6 +193,7 @@ GitHub Actions deploys over **Tailscale + SSH** to the local VM and the VPS.
   - `scripts/init-env.sh localhost` (cloud: `<ip-with-dashes>.sslip.io EMAIL`) creates `.env` and `secrets/`.
   - `docker compose up -d --build --wait`, then `scripts/smoke-test.sh`.
   - `scripts/add-station.sh PROJECT STATION`, `scripts/add-mlflow-user.sh USER [--remove]`.
+  - `docker compose run --rm migrate api-key create NAME [--project P]` (also `list`, `revoke NAME`).
   - `docker compose down -v` deletes all data.
 
 `setup_project.py` is the one-off bootstrap script that created the repo, not part of the platform.

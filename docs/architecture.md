@@ -7,7 +7,9 @@ flowchart LR
   ing --> db[(TimescaleDB<br/>db platform<br/>schema per project)]
   mig[migrate<br/>at start] -. "projects/*/project.yaml" .-> db
   user[Browser / developers] -- "HTTPS :443" --> cad[caddy]
-  cad --> gf[grafana] & mlf[mlflow]
+  cad --> gf[grafana] & mlf[mlflow] & api[api]
+  api -- "read forecasts" --> db
+  client[API clients<br/>X-API-Key] -- "HTTPS :443" --> cad
   gf --> db
   mlf --> mdb[(Postgres<br/>db mlflow)]
   mlf --> art[(artifacts volume)]
@@ -31,11 +33,12 @@ flowchart LR
 | `mlflow` | `mlflow/Dockerfile` (MLflow 3.18 + psycopg) | Tracking server and model registry; artifacts in the `mlflow_artifacts` volume, served through the server |
 | `scheduler` | platform image | Every `interval_minutes` per project: reads the last window per station, calls the project's forecaster, writes `<project>.forecasts` |
 | `forecaster-<id>` | the project's image, or the generic forecaster image | Serves the station models at the alias `champion` over HTTP (internal only); generated from the manifests into `compose.projects.yaml` |
+| `api` | platform image | Forecast API at `api.<DOMAIN>` (FastAPI): API keys, rate limits, reads forecasts with the role `api` ([Forecast API](api.md)) |
 | `grafana` | `grafana/grafana:12.4.0` | Dashboards, one folder per project from `projects/<id>/*.json` |
 | `backup` | same image as `db` | Daily `pg_dumpall` and artifact archive to `BACKUP_DIR` |
 
 Both platform images come from `Dockerfile`: `ghcr.io/multirh/mrh-services` (target `platform`) and
-`ghcr.io/multirh/mrh-services-forecaster` (target `forecaster`, with MLflow). Coming next: the forecast API.
+`ghcr.io/multirh/mrh-services-forecaster` (target `forecaster`, with MLflow).
 
 ## Projects
 
@@ -89,6 +92,8 @@ sequenceDiagram
   records (`model_input: records`) or a DataFrame (`frame`); scaler and feature engineering are in its pyfunc.
 - Readings are stored raw; ranges from the manifest are applied on read in `<id>.valid_measurements`.
 - Stations without a full window, or with gaps, are skipped; a failing station or target does not stop the others.
+- `<id>.models`: each version served per station and target, with its shared MLflow tags (promotion record,
+  origin) and when it was first and last seen.
 - `<id>.forecasts(issued_at, station, target, horizon, window_end, horizon_ts, value, model_name,
   model_version)`: every forecast says
   which model version made it.
@@ -106,7 +111,9 @@ needed to forecast. Aliases mark them: `challenger` (new candidate) and `champio
   internal Docker network.
 - Secrets live in `.env` and `secrets/` (never committed); `scripts/init-env.sh` generates them.
 - Database roles per client: `platform_admin` (owns the project schemas, used by `migrate`), `ingest` (insert),
+  `forecaster` (reads valid measurements, writes forecasts), `api` (reads forecasts and key hashes),
   `grafana_ro` (read), `mlflow`.
+- API: keys stored as SHA-256 hashes, scoped per project, rate-limited per key; error details stay in the log.
 - MQTT: one login per station; the ACL lets a station publish only to its own topic.
 - All images are pinned; updates are reviewed changes.
 
@@ -120,4 +127,5 @@ kernel's OOM killer picks.
 | `db` | 2 GB (`shared_buffers` 512 MB) | `grafana` | 384 MB |
 | `mlflow` | 1 GB (1 worker) | `backup` | 256 MB |
 | `caddy` | 128 MB | `ingestion`, `migrate` | 128 MB each |
-| `mosquitto` | 64 MB | forecasters (next PR) | about 1 GB |
+| `mosquitto` | 64 MB | `api` | 192 MB |
+| `scheduler` | 128 MB | each forecaster | `memory_mb` (default 1 GB) |

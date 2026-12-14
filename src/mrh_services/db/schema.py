@@ -8,7 +8,11 @@ Changes are additive and idempotent, so `migrate` runs at every start of the sta
 - the view `<id>.valid_measurements`: the raw readings with values outside the manifest's `min`/`max` as NULL
   (ranges are checked on read, not on insert); recreated at every start, it holds no data;
 - `<id>.forecasts`, written by the platform scheduler (one row per station, target, issue time and step);
-- grants: `ingest` inserts measurements, `forecaster` reads the view and writes forecasts, `grafana_ro` reads.
+- `<id>.models`, written by the scheduler: each model version served per station and target, with its lineage and
+  promotion tags and when it was first and last seen;
+- grants: `ingest` inserts measurements, `forecaster` reads the view and writes forecasts, `api` reads the view
+  and the forecasts, `grafana_ro` reads;
+- once for the platform: the schema `platform` with `platform.api_keys` (key hashes, read by `api`).
 
 Columns are never dropped or renamed here: a removed measurement stays in the table. Changing the compression
 interval of an existing project needs a manual `remove_compression_policy` first.
@@ -25,6 +29,7 @@ log = logging.getLogger(__name__)
 
 INGEST_ROLE = "ingest"
 FORECASTER_ROLE = "forecaster"
+API_ROLE = "api"
 DASHBOARD_ROLE = "grafana_ro"
 
 
@@ -98,6 +103,7 @@ def schema_statements(project: Project) -> list[sql.Composable]:
         sql.SQL("{} AS {}").format(valid_expression(q), sql.Identifier(q.column)) for q in project.measurements.values()
     )
     forecasts = sql.SQL("{}.forecasts").format(schema)
+    models = sql.SQL("{}.models").format(schema)
     statements += [
         sql.SQL("DROP VIEW IF EXISTS {}").format(valid),
         sql.SQL("CREATE VIEW {} AS SELECT time, station, {} FROM {}").format(valid, columns, table),
@@ -109,18 +115,44 @@ def schema_statements(project: Project) -> list[sql.Composable]:
             "model_name text NOT NULL, model_version text NOT NULL, "
             "PRIMARY KEY (station, target, issued_at, horizon))"
         ).format(forecasts),
-        sql.SQL("GRANT USAGE ON SCHEMA {} TO {}, {}, {}").format(
-            schema, sql.Identifier(INGEST_ROLE), sql.Identifier(FORECASTER_ROLE), sql.Identifier(DASHBOARD_ROLE)
+        sql.SQL(
+            "CREATE TABLE IF NOT EXISTS {} ("
+            "station text NOT NULL, target text NOT NULL, model_name text NOT NULL, model_version text NOT NULL, "
+            "tags jsonb NOT NULL DEFAULT '{{}}', first_seen timestamptz NOT NULL, last_seen timestamptz NOT NULL, "
+            "PRIMARY KEY (station, target, model_name, model_version))"
+        ).format(models),
+        sql.SQL("GRANT USAGE ON SCHEMA {} TO {}, {}, {}, {}").format(
+            schema,
+            sql.Identifier(INGEST_ROLE),
+            sql.Identifier(FORECASTER_ROLE),
+            sql.Identifier(API_ROLE),
+            sql.Identifier(DASHBOARD_ROLE),
         ),
         sql.SQL("GRANT SELECT, INSERT ON {} TO {}").format(table, sql.Identifier(INGEST_ROLE)),
         sql.SQL("GRANT SELECT ON {} TO {}").format(valid, sql.Identifier(FORECASTER_ROLE)),
         sql.SQL("GRANT SELECT, INSERT ON {} TO {}").format(forecasts, sql.Identifier(FORECASTER_ROLE)),
+        sql.SQL("GRANT SELECT, INSERT, UPDATE ON {} TO {}").format(models, sql.Identifier(FORECASTER_ROLE)),
+        sql.SQL("GRANT SELECT ON {}, {}, {} TO {}").format(valid, forecasts, models, sql.Identifier(API_ROLE)),
         sql.SQL("GRANT SELECT ON ALL TABLES IN SCHEMA {} TO {}").format(schema, sql.Identifier(DASHBOARD_ROLE)),
         sql.SQL("ALTER DEFAULT PRIVILEGES IN SCHEMA {} GRANT SELECT ON TABLES TO {}").format(
             schema, sql.Identifier(DASHBOARD_ROLE)
         ),
     ]
     return statements
+
+
+def platform_statements() -> list[sql.Composable]:
+    """The platform's own tables (schema `platform`): API keys, stored as SHA-256 hashes."""
+    return [
+        sql.SQL("CREATE SCHEMA IF NOT EXISTS platform"),
+        sql.SQL(
+            "CREATE TABLE IF NOT EXISTS platform.api_keys ("
+            "name text PRIMARY KEY, key_hash text NOT NULL UNIQUE, projects text[], "
+            "created_at timestamptz NOT NULL DEFAULT now(), revoked_at timestamptz)"
+        ),
+        sql.SQL("GRANT USAGE ON SCHEMA platform TO {}").format(sql.Identifier(API_ROLE)),
+        sql.SQL("GRANT SELECT ON platform.api_keys TO {}").format(sql.Identifier(API_ROLE)),
+    ]
 
 
 def compression_statements(project: Project) -> list[sql.Composable]:
@@ -143,7 +175,10 @@ COMPRESSION_ENABLED = sql.SQL(
 
 
 def migrate(conn: psycopg.Connection, projects: dict[str, Project]) -> None:
-    """Apply the schema of every project, one transaction per project."""
+    """Apply the platform tables, then the schema of every project, one transaction each."""
+    with conn.transaction(), conn.cursor() as cur:
+        for statement in platform_statements():
+            cur.execute(statement)
     for project in projects.values():
         with conn.transaction(), conn.cursor() as cur:
             for statement in schema_statements(project):

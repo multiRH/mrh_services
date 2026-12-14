@@ -5,7 +5,33 @@ one section per pull request, newest first.
 
 ## [Unreleased]
 
-### REUSE, citation and Conventional Commits (PR #4, not merged yet)
+### Forecast API with API keys and rate limits (PR #5, not merged yet)
+
+#### Added
+- `api` service (FastAPI, platform image) at `https://api.<DOMAIN>`: `GET /v1/projects`, `/v1/{project}/stations`
+  and `/v1/{project}/forecast` (latest forecast per station with steps, unit, model and version); OpenAPI at
+  `/docs`.
+- API keys in `platform.api_keys` (SHA-256 hashes, optional project scope), managed with
+  `mrh-services api-key create | list | revoke`; database role `api` (read-only).
+- Rate limit per key (`API_RATE_LIMIT_PER_MINUTE`, default 60; `429` with `Retry-After`) and per client IP for
+  failed key checks.
+- `GET /v1/{project}/models` and the table `<project>.models`: the version serving each station with its promotion
+  record and origin (shared MLflow tags from aq_forecasting's `publish` / `promote` steps), and the history of
+  versions served.
+- `aq` dashboard: the persistence baseline next to the model in "accuracy per horizon", and the promotion record
+  in "Model in use".
+- Smoke test of the API through Caddy: 401 without or with a wrong key, project scope, the stored forecast and
+  the model's promotion tags.
+- Docs page "Forecast API"; user guide and README section on getting forecasts; the publish → promote workflow of
+  aq_forecasting as the way to put a model on the platform.
+
+#### Fixed
+- Generic forecaster: read the request body before answering, so an unknown path no longer resets the connection
+  (a flaky test on Windows).
+
+**LLM usage:** none (no application LLM calls). Coding-assistant tokens (Claude Code) are not included.
+
+### REUSE, citation and Conventional Commits ([PR #4](https://github.com/multiRH/mrh_services/pull/4), merged 2026-12-14)
 
 #### Added
 - `REUSE.toml` and `LICENSES/MIT.txt`: the repository is REUSE 3.3 compliant; the hook `reuse-lint-file` keeps it so.

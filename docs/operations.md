@@ -38,6 +38,17 @@ docker compose logs -f forecaster-aq                      # model loads ("loadin
 A station is skipped (logged with the reason) while its window misses a step or a value (missing or out of
 range), or while it has no model at `champion` yet. The dashboard panel "Forecast delayed" lists such stations.
 
+## API keys
+
+```bash
+docker compose run --rm migrate api-key create partner-utec --project aq   # prints the key once: hand it over
+docker compose run --rm migrate api-key list
+docker compose run --rm migrate api-key revoke partner-utec
+docker compose logs -f api                                                 # errors (no access log)
+```
+
+Details, endpoints and the rate limit: [Forecast API](api.md).
+
 ## MLflow logins
 
 ```bash
@@ -45,8 +56,10 @@ scripts/add-mlflow-user.sh alice            # prints the password; Caddy reloads
 scripts/add-mlflow-user.sh alice --remove
 ```
 
-Promote a version: set the alias `champion` (MLflow UI → model → version → aliases, or the promotion script of
-the project). Roll back by pointing `champion` at the previous version.
+Models arrive through the project's publish step (one version, alias `challenger`, about 1 MB) and become
+`champion` through its promote step ([user guide](user-guide.md#publish-a-trained-model-developers)). Roll back by
+pointing `champion` at the previous version (MLflow UI → model → version → aliases). Either way the forecaster
+follows within a minute, and `<project>.models` records which version served when.
 
 ## Backups and restore
 

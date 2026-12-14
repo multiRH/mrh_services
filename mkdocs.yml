@@ -22,6 +22,7 @@ nav:
   - User guide: user-guide.md
   - Architecture: architecture.md
   - Projects: projects.md
+  - Forecast API: api.md
   - VM set-up: vm-setup.md
   - Operations: operations.md
   - Deployment set-up: deployment-setup.md

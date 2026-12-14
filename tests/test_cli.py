@@ -104,3 +104,66 @@ def test_forecast_once_unknown_project(monkeypatch, capsys):
     monkeypatch.setenv("PROJECTS_DIR", str(REPO_PROJECTS))
     assert cli.main(["forecast-once", "aq"]) == 2  # aq has no forecaster section yet
     assert "no forecaster" in capsys.readouterr().err
+
+
+@pytest.fixture
+def key_admin(monkeypatch):
+    """api-key commands against fake key functions (no database)."""
+    import psycopg
+
+    import mrh_services.api.keys as keys
+
+    class Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    calls = []
+    monkeypatch.setenv("DATABASE_URL", "postgresql://test")
+    monkeypatch.setenv("PROJECTS_DIR", str(REPO_PROJECTS))
+    monkeypatch.setattr(psycopg, "connect", lambda *a, **k: Conn())
+
+    def create(conn, name, projects):
+        calls.append(("create", name, projects))
+        if name == "taken":
+            raise ValueError("a key named 'taken' exists already")
+        return "mrh_secret"
+
+    monkeypatch.setattr(keys, "create_key", create)
+    monkeypatch.setattr(keys, "revoke_key", lambda conn, name: name == "partner")
+    return calls
+
+
+def test_api_key_create(key_admin, capsys):
+    assert cli.main(["api-key", "create", "partner", "--project", "aq"]) == 0
+    out = capsys.readouterr()
+    assert out.out == "mrh_secret\n"  # only the key on stdout, for scripts
+    assert "shown only now" in out.err
+    assert key_admin == [("create", "partner", ["aq"])]
+
+
+def test_api_key_create_errors(key_admin, capsys):
+    assert cli.main(["api-key", "create", "partner", "--project", "nope"]) == 2
+    assert "unknown projects: nope" in capsys.readouterr().err
+    assert cli.main(["api-key", "create", "taken"]) == 2
+    assert "exists already" in capsys.readouterr().err
+
+
+def test_api_key_list_and_revoke(key_admin, monkeypatch, capsys):
+    from datetime import UTC, datetime
+
+    import mrh_services.api.keys as keys
+
+    day = datetime(2026, 12, 14, tzinfo=UTC)
+    monkeypatch.setattr(keys, "list_keys", lambda conn: [
+        keys.KeyRecord("all", None, day, None), keys.KeyRecord("old", ("aq",), day, day)])  # fmt: skip
+    assert cli.main(["api-key", "list"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "all\tall projects\tcreated 2026-12-14\tactive",
+        "old\taq\tcreated 2026-12-14\trevoked 2026-12-14",
+    ]
+    assert cli.main(["api-key", "revoke", "partner"]) == 0
+    assert cli.main(["api-key", "revoke", "unknown"]) == 1
+    assert "no active key" in capsys.readouterr().err
