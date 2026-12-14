@@ -1,0 +1,10 @@
+# REUSE (https://reuse.software): licensing of every file in one place, checked by `reuse lint` in pre-commit.
+version = 1
+SPDX-PackageName = "mrh_services"
+SPDX-PackageDownloadLocation = "https://github.com/multiRH/mrh_services"
+
+[[annotations]]
+path = "**"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 multiRH project"
+SPDX-License-Identifier = "MIT"

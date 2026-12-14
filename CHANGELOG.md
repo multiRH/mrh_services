@@ -5,7 +5,16 @@ one section per pull request, newest first.
 
 ## [Unreleased]
 
-### Forecasting: scheduler, generic forecaster and per-project services (PR #3, not merged yet)
+### REUSE, citation and Conventional Commits (PR #4, not merged yet)
+
+#### Added
+- `REUSE.toml` and `LICENSES/MIT.txt`: the repository is REUSE 3.3 compliant; the hook `reuse-lint-file` keeps it so.
+- `CITATION.cff` (validated with cffconvert).
+- Conventional Commits, enforced by a commit-msg hook (`conventional-pre-commit`); `CONTRIBUTING.md`.
+
+**LLM usage:** none (no application LLM calls). Coding-assistant tokens (Claude Code) are not included.
+
+### Forecasting: scheduler, generic forecaster and per-project services ([PR #3](https://github.com/multiRH/mrh_services/pull/3), merged 2026-12-13)
 
 #### Added
 - Manifest section `forecaster` (image and tag, model name template, alias, targets, inputs, frequency, window,
