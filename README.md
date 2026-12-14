@@ -71,11 +71,13 @@ docs/, mkdocs.yml                  documentation (GitHub Pages, Read the Docs la
 
 ```bash
 uv sync
-uv run pre-commit install
-uv run pre-commit run --all-files    # the same checks as CI: hooks, shellcheck, compose config, tests, docs
+uv run pre-commit install           # also the commit-msg hook: Conventional Commits
+uv run pre-commit run --all-files    # the same checks as CI: hooks, REUSE, shellcheck, compose config, tests, docs
 uv run python -m pytest
 ```
 
+Contributing: [CONTRIBUTING.md](CONTRIBUTING.md). Citing: [CITATION.cff](CITATION.cff).
+
 ## License
 
-[MIT](LICENSE), © 2026 multiRH project.
+[MIT](LICENSE), © 2026 multiRH project. Licensing of every file: [REUSE.toml](REUSE.toml).

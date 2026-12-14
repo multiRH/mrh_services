@@ -148,6 +148,13 @@ Most patterns were ported from it. Its `git` commands act on that repo, not this
   - `lint` runs pre-commit with `SKIP=pytest,docs`. The hooks include shellcheck, `scripts/check-compose.sh` and
     `mrh-services check projects`.
   - Tests run on Windows too, so they must need no Docker and no network.
+- **Commits:** [Conventional Commits](https://www.conventionalcommits.org) with an imperative subject
+  (`feat: add the forecast API`, `fix(smoke): pass stdin`); types feat, fix, docs, refactor, test, ci, build, chore,
+  perf, style, revert. A commit-msg hook enforces it (`uv run pre-commit install` installs it); CI cannot check it.
+- **Licensing:** REUSE. `REUSE.toml` covers every file (MIT, "2026 multiRH project"); the `reuse-lint-file` hook
+  fails on a file it does not cover. A file under another licence needs its own annotation there.
+- **Stage files explicitly** (`git add -u` or paths), never `git add -A`: `.tmp/` holds local handoff material from
+  aq_forecasting and must stay out of commits (it is gitignored now, but other local folders may not be).
 - **Docs:** MkDocs `readthedocs` theme with mkdocstrings, on GitHub Pages (`https://multirh.github.io/mrh_services/`).
   - Strict mode rejects links to files outside `docs/`, so use GitHub URLs for those. Keep `mkdocs<2`.
   - Update `docs/user-guide.md` and the short README guide together.
