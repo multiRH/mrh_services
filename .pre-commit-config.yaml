@@ -1,5 +1,8 @@
 # Same hooks locally (uv run pre-commit install) and in CI (.github/workflows/ci.yml):
 # the lint job runs everything except pytest and docs, which have their own jobs.
+# `uv run pre-commit install` also installs the commit-msg hook (Conventional Commits).
+default_install_hook_types: [pre-commit, commit-msg]
+default_stages: [pre-commit]
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0
@@ -15,6 +18,18 @@ repos:
       - id: check-merge-conflict
       - id: check-added-large-files
       - id: detect-private-key
+
+  - repo: https://github.com/fsfe/reuse-tool
+    rev: v6.2.0
+    hooks:
+      - id: reuse-lint-file   # every file has licence and copyright information (REUSE.toml)
+
+  - repo: https://github.com/compilerla/conventional-pre-commit
+    rev: v4.5.0
+    hooks:
+      - id: conventional-pre-commit
+        stages: [commit-msg]
+        args: [--strict, feat, fix, docs, refactor, test, ci, build, chore, perf, style, revert]
 
   - repo: local
     hooks:

@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+type: software
+title: "mrh_services: shared multi-project platform for IoT ingestion, model serving, API and dashboard"
+authors:
+  - name: "multiRH project"
+repository-code: "https://github.com/multiRH/mrh_services"
+url: "https://multirh.github.io/mrh_services/"
+license: MIT
+version: 0.1.0
+date-released: "2026-12-13"
+keywords:
+  - IoT
+  - MQTT
+  - TimescaleDB
+  - MLflow
+  - forecasting
+  - Docker Compose
