@@ -114,7 +114,7 @@ VPS** (4 vCPU, 6 GB RAM, 400 GB on a single SSD, KVM, Ubuntu 24.04).
 - **Tags on the platform:** the forecaster passes the version's shared tags (`SHARED_TAGS` / prefixes
   `promotion_`, `promoted_`, `source_` in `forecasting/contract.py`) in `/model-info`; the scheduler records them
   in `<id>.models` (served versions history); the API serves them at `/v1/{project}/models`. Other tags stay in
-  MLflow (they may hold local paths).
+  MLflow (they may hold local paths); `source_tracking_uri` (the workstation address) is dropped too.
 - **Not on the VPS:** no training (the old `trainer` profile was dropped) and no model files in git.
 
 ## Reference: `.temp/environment_infra/`
