@@ -27,6 +27,8 @@ docker compose run --rm migrate api-key revoke partner-utec                # sto
 | `GET /v1/{project}/stations` | Each station's last measurement (last 30 days) and last forecast |
 | `GET /v1/{project}/forecast` | The latest forecast of every station, for the first target |
 | `GET /v1/{project}/forecast?station=UTEC&target=co2` | The same for one station and target |
+| `GET /v1/{project}/models` | The model version serving each station, with its promotion record |
+| `GET /v1/{project}/models?history=true` | Every version served so far, newest first (promotions and rollbacks) |
 
 ```bash
 curl -H "X-API-Key: $KEY" "https://api.<DOMAIN>/v1/aq/forecast?station=UTEC"
@@ -57,6 +59,20 @@ curl -H "X-API-Key: $KEY" "https://api.<DOMAIN>/v1/aq/forecast?station=UTEC"
   `window_end + horizon × step` (15 minutes for aq).
 - `model` and `version` name the MLflow model version that made the forecast, so a promotion shows here.
 - Times are UTC.
+
+## Models
+
+`/v1/{project}/models` lists, per station and target, the model version the scheduler last used, when it was first
+and last used, and the version's shared MLflow tags: the promotion record (`promotion_mae_ppm`,
+`promotion_persistence_mae_ppm`, `promotion_decision`, `promoted_at`, …) and the origin (`source_model_version`,
+`published_at`, `git_commit`, …) written by aq_forecasting's `promote` and `publish` steps. Other tags (for
+example local file paths) stay in MLflow.
+
+```json
+[{"station": "UTEC", "target": "co2", "model": "aq-co2-UTEC", "version": "3",
+  "first_seen": "2026-12-13T21:30:00Z", "last_seen": "2026-12-14T10:00:00Z",
+  "tags": {"promotion_mae_ppm": "59.184", "promotion_persistence_mae_ppm": "63.867", "source_model_version": "7"}}]
+```
 
 ## Errors
 

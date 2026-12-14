@@ -26,7 +26,11 @@ def test_schema_statements(project):
     assert 'GRANT SELECT, INSERT ON "aq".measurements TO "ingest"' in sql
     assert 'GRANT SELECT ON "aq".valid_measurements TO "forecaster"' in sql
     assert 'GRANT SELECT ON "aq".measurements TO "forecaster"' not in sql  # the view only
-    assert 'GRANT SELECT ON "aq".valid_measurements, "aq".forecasts TO "api"' in sql
+    assert 'GRANT SELECT ON "aq".valid_measurements, "aq".forecasts, "aq".models TO "api"' in sql
+    assert 'GRANT SELECT, INSERT, UPDATE ON "aq".models TO "forecaster"' in sql
+    models = next(s for s in sql if "models (" in s)
+    assert "tags jsonb NOT NULL DEFAULT '{}'" in models
+    assert "PRIMARY KEY (station, target, model_name, model_version)" in models
     assert 'GRANT USAGE ON SCHEMA "aq" TO "ingest", "forecaster", "api", "grafana_ro"' in sql
     assert any('TO "grafana_ro"' in s for s in sql)
     forecasts = next(s for s in sql if "forecasts (" in s)

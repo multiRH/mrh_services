@@ -18,7 +18,7 @@ from mrh_services.api.keys import (
     revoke_key,
 )
 from mrh_services.api.ratelimit import RateLimiter
-from mrh_services.api.store import ForecastRow, PostgresApiStore, latest_forecasts_query
+from mrh_services.api.store import ForecastRow, ModelRow, PostgresApiStore, latest_forecasts_query, models_query
 from mrh_services.projects.manifest import Project
 
 T0 = datetime(2026, 12, 14, 10, 0, tzinfo=UTC)
@@ -50,6 +50,10 @@ class FakeStore:
 
     def stations(self, project):
         return {"PGB": (T0, T0), "UTEC": (T0 - STEP, None)}
+
+    def models(self, project, history):
+        current = ModelRow("PGB", "co2", "aq-co2-PGB", "3", {"promotion_mae_ppm": "59.184"}, T0, T0)
+        return [current, ModelRow("PGB", "co2", "aq-co2-PGB", "2", {}, T0 - STEP, T0 - STEP)] if history else [current]
 
     def latest_forecasts(self, project, target, station):
         self.calls.append((project.id, target, station))
@@ -120,6 +124,19 @@ def test_forecast_one_station_and_target(store):
     assert get(c, "/v1/aq/forecast?target=tem").status_code == 404  # measured, not forecast
     assert get(c, "/v1/aq/forecast?station=a%2Fb").status_code == 422
     assert get(c, "/v1/noise/forecast").status_code == 404  # no forecaster
+
+
+def test_models(store):
+    c = client(store)
+    [current] = get(c, "/v1/aq/models").json()
+    assert (current["version"], current["tags"]) == ("3", {"promotion_mae_ppm": "59.184"})
+    assert [m["version"] for m in get(c, "/v1/aq/models?history=true").json()] == ["3", "2"]
+    assert get(c, "/v1/noise/models", AQ_KEY).status_code == 403
+
+
+def test_models_query():
+    assert "DISTINCT ON (station, target)" in models_query(AQ, False).as_string()
+    assert "DISTINCT" not in models_query(AQ, True).as_string()
 
 
 def test_rate_limit_per_key(store):
@@ -239,6 +256,7 @@ def test_postgres_store(monkeypatch):
         [("PGB", T0), ("UTEC", T0)],  # measured
         [("PGB", T0), ("OLD", T0)],  # forecast
         [tuple(vars(r).values()) for r in rows("PGB")],
+        [("PGB", "co2", "aq-co2-PGB", "3", {}, T0, T0)],
     ]
     conn = FakeConn(results)
     monkeypatch.setattr(psycopg, "connect", lambda *a, **k: conn)
@@ -248,6 +266,7 @@ def test_postgres_store(monkeypatch):
     assert store.stations(AQ) == {"OLD": (None, T0), "PGB": (T0, T0), "UTEC": (T0, None)}
     assert store.latest_forecasts(AQ, "co2", "PGB") == rows("PGB")
     assert conn.statements[-1][1] == ("co2", "PGB", "PGB", "co2")
+    assert store.models(AQ, False) == [ModelRow("PGB", "co2", "aq-co2-PGB", "3", {}, T0, T0)]
 
 
 def test_latest_forecasts_query():

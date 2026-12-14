@@ -108,7 +108,13 @@ VPS** (4 vCPU, 6 GB RAM, 400 GB on a single SSD, KVM, Ubuntu 24.04).
   - The platform scheduler, not the project image, touches the database. The forecast API (3b) only reads it.
   - `project.yaml` pins the image tag; code changes arrive as a reviewed tag bump.
   - Not built yet: checking the model's pinned package version against the image.
-- **What lives in `aq_forecasting`:** the pyfunc packaging, the lineage tags and the promotion script.
+- **What lives in `aq_forecasting`:** the pyfunc packaging, the lineage tags and the `publish` / `promote` steps
+  (PR #10 there): `publish` copies one local version to the platform MLflow as `challenger` (~1 MB); `promote`
+  compares it with `champion` (MAE vs persistence, ≥ 2 % better) and moves the alias, writing `promotion_*` tags.
+- **Tags on the platform:** the forecaster passes the version's shared tags (`SHARED_TAGS` / prefixes
+  `promotion_`, `promoted_`, `source_` in `forecasting/contract.py`) in `/model-info`; the scheduler records them
+  in `<id>.models` (served versions history); the API serves them at `/v1/{project}/models`. Other tags stay in
+  MLflow (they may hold local paths).
 - **Not on the VPS:** no training (the old `trainer` profile was dropped) and no model files in git.
 
 ## Reference: `.temp/environment_infra/`

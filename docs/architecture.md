@@ -92,6 +92,8 @@ sequenceDiagram
   records (`model_input: records`) or a DataFrame (`frame`); scaler and feature engineering are in its pyfunc.
 - Readings are stored raw; ranges from the manifest are applied on read in `<id>.valid_measurements`.
 - Stations without a full window, or with gaps, are skipped; a failing station or target does not stop the others.
+- `<id>.models`: each version served per station and target, with its shared MLflow tags (promotion record,
+  origin) and when it was first and last seen.
 - `<id>.forecasts(issued_at, station, target, horizon, window_end, horizon_ts, value, model_name,
   model_version)`: every forecast says
   which model version made it.

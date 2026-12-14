@@ -4,7 +4,8 @@ Every `interval_minutes` per project, for each station and target:
 
 1. ask the project's forecaster which model version is served and what data it expects
    (`GET http://forecaster-<id>:8000/model-info`: window, horizon, step and inputs from the model's
-   `forecaster_spec` metadata, else the manifest's fallback values);
+   `forecaster_spec` metadata, else the manifest's fallback values), and record the version and its
+   lineage/promotion tags in `<id>.models`;
 2. read the window from `<id>.valid_measurements` (out-of-range values are NULL), averaged per step: exactly
    `window` steps, without gaps or missing values, ending with the last complete step;
 3. call the forecaster (`POST /forecast`) and write one row per step to `<id>.forecasts`, with the horizon, the
@@ -57,6 +58,8 @@ class Store(Protocol):
 
     def save(self, project: Project, station: str, target: str, issued_at: datetime, window_end: datetime,
              step: timedelta, response: ForecastResponse) -> None: ...  # fmt: skip
+
+    def record_model(self, project: Project, station: str, target: str, info: ModelInfo, seen: datetime) -> None: ...
 
 
 Post = Callable[[str, ForecastRequest], ForecastResponse]
@@ -134,6 +137,10 @@ def run_project(project: Project, store: Store, post: Post, info: Info, now: dat
             label = f"{station}/{target}"
             try:
                 model = info(url, station, target)
+                try:
+                    store.record_model(project, station, target, model, issued_at)
+                except Exception as error:  # boundary: the record is informative; forecasting goes on
+                    log.warning("%s/%s: model record not saved: %s", project.id, label, error)
                 plan = plan_window(project, model)
                 end = last_complete_step_end(now, plan.step)
                 expected = [end - plan.step * k for k in range(plan.window, 0, -1)]
@@ -233,6 +240,23 @@ class PostgresStore:
         ]
         with self._connect() as conn, conn.cursor() as cur:
             cur.executemany(query, rows)
+
+    def record_model(self, project: Project, station: str, target: str, info: ModelInfo, seen: datetime) -> None:
+        from psycopg.types.json import Jsonb
+
+        with self._connect() as conn:
+            conn.execute(
+                record_model_query(project), (station, target, info.model, info.version, Jsonb(info.tags), seen, seen)
+            )
+
+
+def record_model_query(project: Project) -> sql.Composed:
+    """Insert or refresh the served model version (params: station, target, name, version, tags, seen, seen)."""
+    return sql.SQL(
+        "INSERT INTO {}.models (station, target, model_name, model_version, tags, first_seen, last_seen) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s) ON CONFLICT (station, target, model_name, model_version) "
+        "DO UPDATE SET tags = EXCLUDED.tags, last_seen = EXCLUDED.last_seen"
+    ).format(sql.Identifier(project.id))
 
 
 def window_query(project: Project, columns: list[str]) -> sql.Composed:

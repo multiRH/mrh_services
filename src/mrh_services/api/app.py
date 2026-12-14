@@ -66,6 +66,16 @@ class ForecastOut(BaseModel):
     forecasts: list[StationForecastOut]
 
 
+class ModelOut(BaseModel):
+    station: str
+    target: str
+    model: str
+    version: str
+    first_seen: datetime
+    last_seen: datetime
+    tags: dict[str, str]
+
+
 class KeyCache:
     """Key lookups by hash, cached for `ttl` seconds (also misses, so random keys do not hit the database)."""
 
@@ -180,6 +190,19 @@ def create_app(projects: dict[str, Project], store: ApiStore, limiter: RateLimit
             raise HTTPException(404, f"no forecast for station '{station}'")
         unit = project.measurements[project.key(target)].unit
         return ForecastOut(project=project_id, target=target, unit=unit, forecasts=group_forecasts(rows))
+
+    @app.get("/v1/{project_id}/models", summary="Model version served per station, with promotion record")
+    def list_models(
+        project_id: ProjectId,
+        key: Key,
+        history: Annotated[bool, Query(description="all versions served, newest first")] = False,
+    ) -> list[ModelOut]:
+        project = project_for(project_id, key)
+        return [
+            ModelOut(station=m.station, target=m.target, model=m.model_name, version=m.model_version,
+                     first_seen=m.first_seen, last_seen=m.last_seen, tags=m.tags)
+            for m in store.models(project, history)
+        ]  # fmt: skip
 
     return app
 

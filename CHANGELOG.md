@@ -15,8 +15,15 @@ one section per pull request, newest first.
   `mrh-services api-key create | list | revoke`; database role `api` (read-only).
 - Rate limit per key (`API_RATE_LIMIT_PER_MINUTE`, default 60; `429` with `Retry-After`) and per client IP for
   failed key checks.
-- Smoke test of the API through Caddy: 401 without or with a wrong key, project scope, and the stored forecast.
-- Docs page "Forecast API"; user guide and README section on getting forecasts.
+- `GET /v1/{project}/models` and the table `<project>.models`: the version serving each station with its promotion
+  record and origin (shared MLflow tags from aq_forecasting's `publish` / `promote` steps), and the history of
+  versions served.
+- `aq` dashboard: the persistence baseline next to the model in "accuracy per horizon", and the promotion record
+  in "Model in use".
+- Smoke test of the API through Caddy: 401 without or with a wrong key, project scope, the stored forecast and
+  the model's promotion tags.
+- Docs page "Forecast API"; user guide and README section on getting forecasts; the publish → promote workflow of
+  aq_forecasting as the way to put a model on the platform.
 
 #### Fixed
 - Generic forecaster: read the request body before answering, so an unknown path no longer resets the connection

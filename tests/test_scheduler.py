@@ -45,6 +45,8 @@ class FakeStore:
         self.windows = windows  # station -> (times, {column: values})
         self.calls = []
         self.saved = []
+        self.models = []
+        self.record_fails = False
 
     def stations(self, project, since):
         return list(self.windows)
@@ -56,6 +58,11 @@ class FakeStore:
 
     def save(self, project, station, target, issued_at, window_end, step, response):
         self.saved.append((station, target, issued_at, window_end, step, response.values))
+
+    def record_model(self, project, station, target, info, seen):
+        if self.record_fails:
+            raise RuntimeError("permission denied for table models")
+        self.models.append((station, target, info.model, info.version, seen))
 
 
 def full_window():
@@ -86,6 +93,13 @@ def test_run_project_forecasts_and_saves():
     assert (station, target) == ("PGB", "co2")
     assert issued_at == NOW.replace(second=0)
     assert (window_end, step, values) == (END - STEP, STEP, [421.0, 422.0])
+    assert store.models == [("PGB", "co2", "aq-co2-PGB", "3", NOW.replace(second=0))]
+
+
+def test_model_record_failure_does_not_stop_forecasts():
+    store = FakeStore({"PGB": full_window()})
+    store.record_fails = True
+    assert run_project(make_project(), store, ok_post, info_with(), NOW).forecast == ["PGB/co2"]
 
 
 def test_skips_and_failures_per_station():
@@ -232,6 +246,11 @@ def test_postgres_store(monkeypatch):
     assert kind == "many" and 'INSERT INTO "aq".forecasts' in query
     assert saved == [(NOW, "PGB", "co2", 1, t2, t2 + STEP, 1.0, "m", "1"),
                      (NOW, "PGB", "co2", 2, t2, t2 + 2 * STEP, 2.0, "m", "1")]  # fmt: skip
+    store.record_model(project, "PGB", "co2", ModelInfo(model="m", alias="champion", version="3",
+                                                       tags={"promotion_mae_ppm": "59.2"}), NOW)  # fmt: skip
+    kind, query, params = log[-1]
+    assert 'INSERT INTO "aq".models' in query and "DO UPDATE SET tags = EXCLUDED.tags" in query
+    assert params[:4] == ("PGB", "co2", "m", "3") and params[4].obj == {"promotion_mae_ppm": "59.2"}
 
 
 def test_compose_service_generic_and_project_image():

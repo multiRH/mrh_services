@@ -38,6 +38,7 @@ from mrh_services.forecasting.contract import (
     ForecastResponse,
     ModelInfo,
     ModelSpec,
+    shared_tags,
 )
 
 log = logging.getLogger(__name__)
@@ -51,7 +52,9 @@ class ModelNotFound(LookupError):
 
 
 class Registry(Protocol):
-    def version_for_alias(self, name: str, alias: str) -> str: ...
+    def version_for_alias(self, name: str, alias: str) -> tuple[str, dict[str, str]]:
+        """Version number and tags of the version the alias points to."""
+        ...
 
     def load(self, name: str, version: str) -> Any: ...
 
@@ -61,6 +64,7 @@ class _Entry:
     version: str
     model: Any
     checked: float
+    tags: dict[str, str]
 
 
 class ModelCache:
@@ -75,19 +79,28 @@ class ModelCache:
 
     def get(self, name: str, alias: str) -> tuple[Any, str]:
         """Return (model, version) for `name@alias`."""
+        entry = self._entry(name, alias)
+        return entry.model, entry.version
+
+    def tags(self, name: str, alias: str) -> dict[str, str]:
+        """Tags of the version `name@alias` points to (as of the last alias check)."""
+        return dict(self._entry(name, alias).tags)
+
+    def _entry(self, name: str, alias: str) -> _Entry:
         with self._lock:
             now = self._clock()
             entry = self._entries.get(name)
             if entry is not None and now - entry.checked < self._ttl:
-                return entry.model, entry.version
-            version = self._registry.version_for_alias(name, alias)
+                return entry
+            version, tags = self._registry.version_for_alias(name, alias)
             if entry is None or entry.version != version:
                 log.info("loading %s version %s (%s)", name, version, alias)
-                entry = _Entry(version, self._registry.load(name, version), now)
+                entry = _Entry(version, self._registry.load(name, version), now, tags)
                 self._entries[name] = entry
             else:
                 entry.checked = now
-            return entry.model, entry.version
+                entry.tags = tags  # e.g. promotion tags written after loading
+            return entry
 
 
 class Forecaster:
@@ -119,7 +132,8 @@ class Forecaster:
     def info(self, target: str, station: str) -> ModelInfo:
         name = self.model_name(target, station)
         model, version = self.cache.get(name, self.alias)
-        return ModelInfo(model=name, alias=self.alias, version=version, spec=model_spec(model))
+        tags = shared_tags(self.cache.tags(name, self.alias))
+        return ModelInfo(model=name, alias=self.alias, version=version, spec=model_spec(model), tags=tags)
 
     def forecast(self, request: ForecastRequest) -> ForecastResponse:
         name = self.model_name(request.target, request.station)
@@ -178,11 +192,12 @@ class MlflowRegistry:  # pragma: no cover - needs an MLflow server (covered by t
 
         self._client = MlflowClient()
 
-    def version_for_alias(self, name: str, alias: str) -> str:
+    def version_for_alias(self, name: str, alias: str) -> tuple[str, dict[str, str]]:
         from mlflow.exceptions import MlflowException
 
         try:
-            return str(self._client.get_model_version_by_alias(name, alias).version)
+            version = self._client.get_model_version_by_alias(name, alias)
+            return str(version.version), dict(version.tags or {})
         except MlflowException as error:
             raise ModelNotFound(f"{name}@{alias}: {error.message}") from error
 

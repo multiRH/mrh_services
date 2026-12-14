@@ -179,8 +179,13 @@ mlflow.set_experiment("smoke-test-forecast")
 with mlflow.start_run():
     info = mlflow.pyfunc.log_model(name="model", python_model="/models/model.py", registered_model_name=name,
                                    metadata={"forecaster_spec": spec})
-MlflowClient().set_registered_model_alias(name, "champion", info.registered_model_version)
-print(f"registered {name} v{info.registered_model_version} at champion")
+client = MlflowClient()
+version = info.registered_model_version
+# Tags like aq_forecasting's promote/publish steps; only shared ones reach the platform (not data_path).
+for tag, value in {"promotion_mae_ppm": "1.5", "source_model_version": "7", "data_path": "/home/x/data.parquet"}.items():
+    client.set_model_version_tag(name, version, tag, value)
+client.set_registered_model_alias(name, "champion", version)
+print(f"registered {name} v{version} at champion")
 PY
 
     # Readings for the minutes base-3 .. base (CO2 400, 410, 420, 430), plus an out-of-range CO2 (-5) and a
@@ -227,6 +232,11 @@ print(",".join("%g@%d" % (step["value"], step["horizon"]) for step in forecast["
     [[ $body == *'"unit":"ppm"'* && $body == *"\"model\":\"smoke-co2-$station\""* ]] \
         || fail "API forecast without unit or model: $body"
     ok "forecast API: /v1/smoke/forecast returns the stored forecast with unit and model"
+    models=$(https_body api /v1/smoke/models -H "X-API-Key: $smoke_key")
+    [[ $models == *'"promotion_mae_ppm":"1.5"'* && $models == *'"source_model_version":"7"'* ]] \
+        || fail "API models without the promotion tags: $models"
+    [[ $models != *data_path* ]] || fail "API models leaked a non-shared tag: $models"
+    ok "forecast API: /v1/smoke/models shows the served version with its promotion tags"
 
     mlflow_python -e MODEL="smoke-co2-$station" >/dev/null <<'PY'
 import os

@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from mrh_services.forecasting.contract import ForecastRequest, ForecastResponse, ModelSpec
+from mrh_services.forecasting.contract import ForecastRequest, ForecastResponse, ModelSpec, shared_tags
 from mrh_services.forecasting.server import Forecaster, ModelCache, ModelNotFound, model_spec, serve
 
 T0 = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
@@ -40,12 +40,13 @@ class FakeRegistry:
         self.loads = []
         self.lookups = 0
         self.models = {}
+        self.tags = {}
 
     def version_for_alias(self, name, alias):
         self.lookups += 1
         if name not in self.versions:
             raise ModelNotFound(f"{name}@{alias}")
-        return self.versions[name]
+        return self.versions[name], dict(self.tags.get(name, {}))
 
     def load(self, name, version):
         self.loads.append((name, version))
@@ -109,6 +110,24 @@ def test_forecast_rejects_wrong_length():
     forecaster = Forecaster("aq", "{project}-{target}-{station}", "champion", ModelCache(registry))
     with pytest.raises(ValueError, match="expected 5"):
         forecaster.forecast(request(horizon=5))
+
+
+def test_info_passes_shared_tags_and_refreshes_them():
+    registry = FakeRegistry({"aq-co2-PGB": "3"})
+    registry.tags["aq-co2-PGB"] = {"promotion_mae_ppm": "59.184", "source_model_version": "7", "git_commit": "abc",
+                                   "mlflow.internal": "x", "data_path": "/home/someone/data.parquet"}  # fmt: skip
+    clock = Clock()
+    forecaster = Forecaster("aq", "{project}-{target}-{station}", "champion", ModelCache(registry, ttl=60, clock=clock))
+    assert forecaster.info("co2", "PGB").tags == {
+        "git_commit": "abc", "promotion_mae_ppm": "59.184", "source_model_version": "7"}  # fmt: skip
+    registry.tags["aq-co2-PGB"]["promotion_decision"] = "keep: ..."  # written later, same version
+    clock.now = 61
+    assert forecaster.info("co2", "PGB").tags["promotion_decision"] == "keep: ..."
+    assert len(registry.loads) == 1  # tags refreshed without reloading
+
+
+def test_shared_tags_are_cut():
+    assert shared_tags({"promotion_mae_per_horizon": "x" * 5000})["promotion_mae_per_horizon"] == "x" * 2000
 
 
 def test_info_without_spec():

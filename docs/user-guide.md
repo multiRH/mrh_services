@@ -56,18 +56,41 @@ Too many requests (more than about one per second) are refused for a moment (`42
 
 ## Publish a trained model (developers)
 
-Models are trained on your own computer. Only a model meant to be served goes to the platform:
+Models are trained on your own computer, with a local MLflow for the experiments. Only the chosen model goes to
+the platform. With aq_forecasting:
 
-1. Ask the administrator for your MLflow login.
-2. Set, before running the final training:
+1. Ask the administrator for your MLflow login (`scripts/add-mlflow-user.sh <you>`), and put it in
+   aq_forecasting's `.env` as `MLFLOW_TRACKING_USERNAME` and `MLFLOW_TRACKING_PASSWORD`.
+2. Train and compare locally:
 
     ```bash
-    export MLFLOW_TRACKING_URI=https://mlflow.<DOMAIN>
-    export MLFLOW_TRACKING_USERNAME=<your user> MLFLOW_TRACKING_PASSWORD=<your password>
+    uv run python main.py --steps prepare optuna train promote --station UTEC
     ```
 
-3. The new version gets the alias **challenger**. After the comparison, the promotion step moves **champion**,
-   which is the version that makes the forecasts. Open `https://mlflow.<DOMAIN>` → **Models** to see them.
+3. **Publish** the local `challenger` to the platform. This copies one model version (about 1 MB) and gives it
+   the alias **challenger** there:
+
+    ```bash
+    uv run python main.py --steps publish --station UTEC --publish.target_uri https://mlflow.<DOMAIN>
+    ```
+
+4. **Promote**: compare it with the platform's **champion** on held-out data and switch if it is better (it must
+   beat the persistence baseline and the champion by at least 2 %):
+
+    ```bash
+    uv run python main.py --steps promote --station UTEC \
+      --mlflow.tracking_uri https://mlflow.<DOMAIN> --promotion.apply true
+    ```
+
+    `promote` evaluates on the station data of the computer that runs it, so run it where that data is current.
+
+The forecaster uses the new **champion** within a minute; no deploy is needed. The dashboard panel **Model in
+use** and `GET /v1/<project>/models` show the version, its MAE against persistence, and where it came from.
+**Roll back** by pointing **champion** at the previous version (MLflow → **Models** → the model → version →
+aliases).
+
+Train against the platform's MLflow directly only when needed: a full training run logs about 26 MB (plots, data
+copies), a published model about 1 MB, and every megabyte is kept in the daily backups.
 
 ## Something does not work
 

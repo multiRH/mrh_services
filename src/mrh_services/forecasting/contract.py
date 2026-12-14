@@ -19,6 +19,20 @@ FORECASTER_PORT = 8000
 STATION_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"
 COLUMN_PATTERN = r"^[a-z][a-z0-9_]{0,62}$"
 SPEC_METADATA_KEY = "forecaster_spec"
+# Model version tags passed on to the platform (lineage and promotion record, e.g. from aq_forecasting's
+# `publish` and `promote` steps); other tags stay in MLflow.
+SHARED_TAG_PREFIXES = ("promotion_", "promoted_", "source_")
+SHARED_TAGS = {"published_at", "git_commit", "package_version", "model_type", "data_start", "data_end"}
+MAX_TAG_LENGTH = 2000
+
+
+def shared_tags(tags: dict[str, str]) -> dict[str, str]:
+    """The model version tags the platform keeps (see `SHARED_TAGS`), values cut to `MAX_TAG_LENGTH`."""
+    return {
+        name: str(value)[:MAX_TAG_LENGTH]
+        for name, value in sorted(tags.items())
+        if name in SHARED_TAGS or name.startswith(SHARED_TAG_PREFIXES)
+    }
 
 
 class ModelSpec(BaseModel):
@@ -95,9 +109,11 @@ class ForecastResponse(BaseModel):
 
 
 class ModelInfo(BaseModel):
-    """The model version an alias points to, and its window settings when the model carries them."""
+    """The model version an alias points to, its window settings when the model carries them, and its shared
+    tags (lineage and promotion record)."""
 
     model: str
     alias: str
     version: str
     spec: ModelSpec | None = None
+    tags: dict[str, str] = Field(default_factory=dict)

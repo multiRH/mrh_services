@@ -28,12 +28,27 @@ class ForecastRow:
     value: float
 
 
+@dataclass(frozen=True)
+class ModelRow:
+    """A model version served for a station and target, with its lineage and promotion tags."""
+
+    station: str
+    target: str
+    model_name: str
+    model_version: str
+    tags: dict[str, str]
+    first_seen: datetime
+    last_seen: datetime
+
+
 class ApiStore(Protocol):
     def key(self, key_hash: str) -> ApiKey | None: ...
 
     def stations(self, project: Project) -> dict[str, tuple[datetime | None, datetime | None]]: ...
 
     def latest_forecasts(self, project: Project, target: str, station: str | None) -> list[ForecastRow]: ...
+
+    def models(self, project: Project, history: bool) -> list[ModelRow]: ...
 
 
 class PostgresApiStore:
@@ -71,6 +86,22 @@ class PostgresApiStore:
         with self._connect() as conn:
             rows = conn.execute(latest_forecasts_query(project), (target, station, station, target)).fetchall()
         return [ForecastRow(*row) for row in rows]
+
+    def models(self, project: Project, history: bool) -> list[ModelRow]:
+        with self._connect() as conn:
+            rows = conn.execute(models_query(project, history)).fetchall()
+        return [ModelRow(*row) for row in rows]
+
+
+def models_query(project: Project, history: bool) -> sql.Composed:
+    """Served model versions: the current one per station and target, or all with `history`."""
+    columns = "station, target, model_name, model_version, tags, first_seen, last_seen"
+    table = sql.SQL("{}.models").format(sql.Identifier(project.id))
+    if history:
+        return sql.SQL(f"SELECT {columns} FROM {{}} ORDER BY station, target, last_seen DESC").format(table)
+    return sql.SQL(
+        f"SELECT DISTINCT ON (station, target) {columns} FROM {{}} ORDER BY station, target, last_seen DESC"
+    ).format(table)
 
 
 def latest_forecasts_query(project: Project) -> sql.Composed:
